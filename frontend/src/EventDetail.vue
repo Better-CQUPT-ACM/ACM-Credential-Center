@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, Download, FileUp, RefreshCw, Search, UserPlus } from '@lucide/vue'
+import { ArrowLeft, Download, FileUp, Pencil, RefreshCw, Search, UserPlus } from '@lucide/vue'
 import { type AdminApi, explain, RequestError } from './api'
 import { canMail, mailActions, mailBatchLimit, mailCounts, mailFilters, mailRequest, mailState, mailSubmission, retainMailSelection,
   saveInterval, validInterval,
@@ -16,6 +16,10 @@ import { dateText, download, eligible, emptyFilters, filterOptions, filterRoster
 const props = defineProps<{ api: AdminApi; contest: Contest }>()
 const emit = defineEmits<{ back: [] }>()
 const endpoint = '/events/' + props.contest.id
+const eventGroup = ref(props.contest.eventGroup ?? '')
+const groupAction = computed(() => eventGroup.value ? '修改赛事群' : '补填赛事群')
+const groupDraft = ref<string>()
+const groupError = ref('')
 const tabs = { roster: '选手名单', mail: '邮件通知' }
 const tab = ref<keyof typeof tabs>('roster')
 const rows = shallowRef<Participant[]>([])
@@ -89,6 +93,24 @@ function changeTab(next: keyof typeof tabs) {
   seconds.value = interval.value
   mail.value = undefined
   load()
+}
+
+async function saveGroup() {
+  const value = groupDraft.value
+  if (busy.value || value === undefined || value === eventGroup.value) return
+  busy.value = true
+  groupError.value = ''
+  try {
+    const saved = await props.api<{ eventGroup: string }>(endpoint + '/group', { eventGroup: value })
+    if (saved.eventGroup !== value) throw new Error()
+    eventGroup.value = saved.eventGroup
+    groupDraft.value = undefined
+    notice.value = eventGroup.value ? '赛事群已保存。' : '赛事群已清空。'
+  } catch (e) {
+    groupError.value = e instanceof RequestError ? e.message : '无法确认保存结果，请重新进入赛事核对。'
+  } finally {
+    busy.value = false
+  }
 }
 
 async function updateInterval() {
@@ -184,7 +206,12 @@ function exportUnclaimed() {
   <section class="card stack">
     <h1>{{ contest.name }}</h1>
     <p class="muted">{{ dateText(contest.startsAt) }} 至 {{ dateText(contest.endsAt) }}</p>
-    <p v-if="contest.eventGroup" class="muted">赛事群　{{ contest.eventGroup }}</p>
+    <div class="row">
+      <p v-if="eventGroup" class="muted">赛事群　{{ eventGroup }}</p>
+      <button :disabled="busy" @click="groupDraft = eventGroup; groupError = ''">
+        <Pencil />{{ groupAction }}
+      </button>
+    </div>
     <nav class="event-tabs" aria-label="赛事详情">
       <button v-for="(label, key) in tabs" :key="key" :aria-pressed="tab === key" :disabled="busy"
         @click="changeTab(key)">{{ label }}</button>
@@ -279,6 +306,20 @@ function exportUnclaimed() {
     @close="enrollment = undefined" @complete="filters = emptyFilters(); load($event)" />
   <RosterAction v-if="action" v-bind="action" :contest="contest" :api="api"
     @close="action = undefined" @complete="load" />
+  <Modal v-if="groupDraft !== undefined" :title="groupAction" :busy="busy" @close="groupDraft = undefined">
+    <form class="stack" @submit.prevent="saveGroup">
+      <label class="field">赛事群（选填）
+        <input v-model.trim="groupDraft" placeholder="群号或入群链接" maxlength="256" :disabled="busy" />
+      </label>
+      <p class="muted">修改仅对后续兑换生效，无需重发兑换码。清空后，兑换页将隐藏赛事群。</p>
+      <p v-if="groupError" class="error" role="alert">{{ groupError }}</p>
+      <div class="row end">
+        <button v-if="eventGroup" type="button" :disabled="busy || !groupDraft" @click="groupDraft = ''">清空</button>
+        <button type="button" :disabled="busy" @click="groupDraft = undefined">取消</button>
+        <button class="primary" :disabled="busy || groupDraft === eventGroup">{{ eventGroup && !groupDraft ? '确认清空' : '保存' }}</button>
+      </div>
+    </form>
+  </Modal>
   <Modal v-if="pendingMail" :title="mailActions[pendingMail.action]" :busy="busy" @close="pendingMail = undefined">
     <p>向 {{ pendingMail.recipients }} 发送「{{ contest.name }}」的领取通知？</p>
     <template v-if="pendingMail.action === 'resend'">

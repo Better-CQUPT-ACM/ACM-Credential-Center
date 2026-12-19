@@ -30,6 +30,21 @@ func eventID(c *gin.Context) int64 {
 	}
 	return id
 }
+func (h *Controller) SetEventGroup(c *gin.Context) {
+	id := eventID(c)
+	if id == 0 {
+		return
+	}
+	var form struct {
+		EventGroup *string `json:"eventGroup"`
+	}
+	if !decode(c, &form) || form.EventGroup == nil {
+		middleware.Fail(c, model.Invalid("请提供赛事群，清空时请传空字符串"))
+		return
+	}
+	group, err := h.App.SetEventGroup(middleware.Session(c), id, *form.EventGroup)
+	reply(c, gin.H{"eventGroup": group}, err)
+}
 func (h *Controller) Participants(c *gin.Context) {
 	id := eventID(c)
 	if id == 0 {

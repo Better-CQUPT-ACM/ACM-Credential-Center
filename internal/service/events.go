@@ -19,6 +19,17 @@ func invalidNameRune(r rune) bool {
 	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
 }
 
+func normalizeEventGroup(group string) (string, error) {
+	if strings.IndexFunc(group, invalidNameRune) >= 0 {
+		return "", model.Invalid("赛事群不能包含换行、控制字符或隐藏格式字符")
+	}
+	group = strings.TrimSpace(group)
+	if len([]rune(group)) > 256 {
+		return "", model.Invalid("赛事群不能超过 256 个字符")
+	}
+	return group, nil
+}
+
 func (s *Service) Create(session model.Session, v *model.Event) error {
 	if strings.IndexFunc(v.Name, invalidNameRune) >= 0 {
 		return model.Invalid("赛事名称不能包含换行、控制字符或隐藏格式字符")
@@ -28,13 +39,11 @@ func (s *Service) Create(session model.Session, v *model.Event) error {
 	if v.Name == "" || len([]rune(v.Name)) > 100 || v.Starts.IsZero() || v.Ends.UnixMilli() <= v.Starts.UnixMilli() {
 		return model.Invalid("请填写赛事名称和有效的领取时段")
 	}
-	if strings.IndexFunc(v.EventGroup, invalidNameRune) >= 0 {
-		return model.Invalid("赛事群不能包含换行、控制字符或隐藏格式字符")
+	group, err := normalizeEventGroup(v.EventGroup)
+	if err != nil {
+		return err
 	}
-	v.EventGroup = strings.TrimSpace(v.EventGroup)
-	if len([]rune(v.EventGroup)) > 256 {
-		return model.Invalid("赛事群不能超过 256 个字符")
-	}
+	v.EventGroup = group
 
 	return s.store.AdminWrite(session.Key, func(tx *repository.Tx) error {
 		if err := tx.Create(v); err != nil {
@@ -43,6 +52,18 @@ func (s *Service) Create(session model.Session, v *model.Event) error {
 		return tx.Audit("创建赛事", fmt.Sprintf("赛事 #%d", v.ID))
 	})
 }
+
+func (s *Service) SetEventGroup(session model.Session, eid int64, value string) (string, error) {
+	group, err := normalizeEventGroup(value)
+	if err != nil {
+		return "", err
+	}
+	err = s.store.AdminWrite(session.Key, func(tx *repository.Tx) error {
+		return tx.SetEventGroup(eid, group)
+	})
+	return group, err
+}
+
 func (s *Service) Batch(session model.Session, eid int64, op string, ids []int64) ([]byte, error) {
 	action := map[string]string{"issue": "签发兑换码", "reissue": "重发兑换码", "revoke": "撤销兑换码", "export": "导出兑换码"}[op]
 	if action == "" && op != "delete" {

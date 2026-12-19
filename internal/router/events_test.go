@@ -113,6 +113,47 @@ func TestOptionalEventGroup(t *testing.T) {
 	}
 }
 
+func TestEditEventGroupAfterIssue(t *testing.T) {
+	f := setupEvent(t)
+	status(t, f.upload(t, "roster.csv", []byte(sheetCSV), "false"), 200)
+	codes := f.codes(t, "issue", "1,2")
+	const path = "events/1/group"
+	set := func(body string) *httptest.ResponseRecorder {
+		return f.admin(path, strings.NewReader(body), "")
+	}
+	const fill = `{"eventGroup":" 001234567 "}`
+	status(t, perform(f.h, req("POST", "admin/"+path, strings.NewReader(fill))), 401)
+	r := req("POST", "admin/"+path, strings.NewReader(fill))
+	r.AddCookie(&http.Cookie{Name: "session", Value: f.session})
+	status(t, perform(f.h, r), 403)
+	status(t, f.admin("events/2/group", strings.NewReader(fill), ""), 400)
+	w := set(fill)
+	status(t, w, 200)
+	if w.Body.String() != `{"eventGroup":"001234567"}` {
+		t.Fatal("group number not normalized")
+	}
+	for _, bad := range []string{`{}`, `{"eventGroup":null}`, `{"eventGroup":123}`, `{"eventGroup":"","id":2}`,
+		`{"eventGroup":"a\nb"}`, `{"eventGroup":"` + strings.Repeat("群", 257) + `"}`} {
+		status(t, set(bad), 400)
+	}
+	if !strings.Contains(f.get(t, "events"), `"eventGroup":"001234567"`) {
+		t.Fatal("invalid edit changed the stored group")
+	}
+	const link = "https://example.org/join/007"
+	status(t, set(`{"eventGroup":"`+link+`"}`), 200)
+	checkClaim(t, f.redeem("00032", codes[0][1]), "00123", " A1b ", "甲", "春季赛", "", link)
+	status(t, set(`{"eventGroup":""}`), 200)
+	checkRejectedClaim(t, f.redeem("00032", codes[0][1]))
+	checkClaim(t, f.redeem("00033", codes[1][1]), "00987", "BBb2", "乙", "春季赛", "", "")
+	if strings.Contains(f.get(t, "events"), "eventGroup") {
+		t.Fatal("cleared group still present")
+	}
+	audit := f.get(t, "audit")
+	if strings.Count(audit, "修改赛事群") != 3 || strings.Contains(audit, link) || strings.Contains(audit, "001234567") {
+		t.Fatal("incorrect group audit records")
+	}
+}
+
 func TestAtomicClaim(t *testing.T) {
 	f := setupEvent(t)
 	data := []byte(sheetCSV)

@@ -44,6 +44,18 @@ func (t *Tx) Create(v *model.Event) error {
 	) INSERT INTO mail_schedules(event_id) SELECT id FROM added RETURNING event_id,interval_seconds`,
 		v.Name, v.EventGroup, v.Starts.UnixMilli(), v.Ends.UnixMilli()).Scan(&v.ID, &v.MailIntervalSeconds)
 }
+
+func (t *Tx) SetEventGroup(eid int64, group string) error {
+	result, err := t.tx.Exec("UPDATE events SET event_group=$1 WHERE id=$2", group, eid)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return model.Invalid("赛事不存在")
+	}
+	return t.Audit("修改赛事群", fmt.Sprintf("赛事 #%d", eid))
+}
+
 func (s *Store) Participants(eid int64) ([]model.Participant, error) {
 	rows, err := s.db.Query(`SELECT p.id,p.name,p.student_id,p.email,p.category,p.college,p.exam_room,t.claimed,
         CASE WHEN t.claimed IS NOT NULL THEN 'claimed'
