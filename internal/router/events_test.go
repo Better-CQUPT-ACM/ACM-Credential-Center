@@ -81,13 +81,35 @@ func (f *fixture) redeem(studentID, code string) *httptest.ResponseRecorder {
 	return perform(f.h, req("POST", "claim", strings.NewReader(fmt.Sprintf(`{"studentId":%q,"code":%q}`, studentID, code))))
 }
 
-func checkClaim(t *testing.T, w *httptest.ResponseRecorder, username, password, name, event, room string) {
+func checkClaim(t *testing.T, w *httptest.ResponseRecorder, username, password, name, event, room, group string) {
 	t.Helper()
 	status(t, w, 200)
 	want := map[string]string{"username": username, "password": password, "name": name, "eventName": event, "room": room}
+	if group != "" {
+		want["eventGroup"] = group
+	}
 	var got map[string]string
 	if json.Unmarshal(w.Body.Bytes(), &got) != nil || !maps.Equal(got, want) || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("incorrect, excessive or cacheable claim data")
+	}
+}
+
+func TestOptionalEventGroup(t *testing.T) {
+	f := setupEvent(t)
+	create := func(group string) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"name":"测试赛","eventGroup":%q,"startsAt":"2020-01-01T00:00:00Z","endsAt":"2080-01-01T00:00:00Z"}`, group)
+		return f.admin("events", strings.NewReader(body), "")
+	}
+	for _, group := range []string{"123\n456", "123\u200b456", strings.Repeat("群", 257)} {
+		status(t, create(group), 400)
+	}
+	status(t, create("   "), 200)
+	if strings.Contains(f.get(t, "events"), "eventGroup") {
+		t.Fatal("blank group returned in event list")
+	}
+	status(t, create(" https://example.org/join?group=007 "), 200)
+	if !strings.Contains(f.get(t, "events"), `"eventGroup":"https://example.org/join?group=007"`) {
+		t.Fatal("event group missing from event list")
 	}
 }
 
@@ -111,7 +133,7 @@ func TestAtomicClaim(t *testing.T) {
 		w := <-results
 		if w.Code == 200 {
 			count++
-			checkClaim(t, w, "00123", " A1b ", "甲", "春季赛", "")
+			checkClaim(t, w, "00123", " A1b ", "甲", "春季赛", "", "")
 		} else {
 			status(t, w, 400)
 		}
@@ -138,7 +160,7 @@ func TestAtomicClaim(t *testing.T) {
 	if _, err := f.db.Exec("UPDATE credentials SET sealed=$1 WHERE person_id=2", sealed); err != nil {
 		t.Fatal(err)
 	}
-	checkClaim(t, f.redeem("00033", second), "00987", "BBb2", "乙", "春季赛", "")
+	checkClaim(t, f.redeem("00033", second), "00987", "BBb2", "乙", "春季赛", "", "")
 }
 
 type paused struct {
@@ -249,5 +271,5 @@ func TestImportValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := f.codes(t, "issue", fmt.Sprint(id))[0][1]
-	checkClaim(t, f.redeem("00032", code), "00123", " A1b ", "甲", "春季赛", "")
+	checkClaim(t, f.redeem("00032", code), "00123", " A1b ", "甲", "春季赛", "", "")
 }

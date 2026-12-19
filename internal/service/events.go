@@ -28,6 +28,13 @@ func (s *Service) Create(session model.Session, v *model.Event) error {
 	if v.Name == "" || len([]rune(v.Name)) > 100 || v.Starts.IsZero() || v.Ends.UnixMilli() <= v.Starts.UnixMilli() {
 		return model.Invalid("请填写赛事名称和有效的领取时段")
 	}
+	if strings.IndexFunc(v.EventGroup, invalidNameRune) >= 0 {
+		return model.Invalid("赛事群不能包含换行、控制字符或隐藏格式字符")
+	}
+	v.EventGroup = strings.TrimSpace(v.EventGroup)
+	if len([]rune(v.EventGroup)) > 256 {
+		return model.Invalid("赛事群不能超过 256 个字符")
+	}
 
 	return s.store.AdminWrite(session.Key, func(tx *repository.Tx) error {
 		if err := tx.Create(v); err != nil {

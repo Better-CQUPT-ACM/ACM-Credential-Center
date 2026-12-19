@@ -9,6 +9,7 @@ type Event struct {
 	Claimed             int       `json:"claimed"`
 	ID                  int64     `json:"id"`
 	Name                string    `json:"name"`
+	EventGroup          string    `json:"eventGroup,omitempty"`
 	Starts              time.Time `json:"startsAt"`
 	Ends                time.Time `json:"endsAt"`
 	MailIntervalSeconds int       `json:"mailIntervalSeconds"`
@@ -28,9 +29,10 @@ type LoginPair struct {
 
 type ClaimResult struct {
 	LoginPair
-	Name      string `json:"name"`
-	EventName string `json:"eventName"`
-	Room      string `json:"room"`
+	Name       string `json:"name"`
+	EventName  string `json:"eventName"`
+	EventGroup string `json:"eventGroup,omitempty"`
+	Room       string `json:"room"`
 }
 
 type Audit struct {

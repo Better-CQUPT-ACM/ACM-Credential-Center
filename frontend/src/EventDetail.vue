@@ -184,6 +184,7 @@ function exportUnclaimed() {
   <section class="card stack">
     <h1>{{ contest.name }}</h1>
     <p class="muted">{{ dateText(contest.startsAt) }} 至 {{ dateText(contest.endsAt) }}</p>
+    <p v-if="contest.eventGroup" class="muted">赛事群　{{ contest.eventGroup }}</p>
     <nav class="event-tabs" aria-label="赛事详情">
       <button v-for="(label, key) in tabs" :key="key" :aria-pressed="tab === key" :disabled="busy"
         @click="changeTab(key)">{{ label }}</button>

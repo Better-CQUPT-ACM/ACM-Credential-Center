@@ -2,21 +2,22 @@
 import '@fontsource-variable/atkinson-hyperlegible-next'
 import { nextTick, ref, shallowRef } from 'vue'
 import { Check, ChevronDown, CircleHelp, ClipboardPaste, Copy, Eye, EyeOff, IdCard, KeyRound, LoaderCircle, ShieldCheck } from '@lucide/vue'
-import { claimCredentials, explain, type ContestPass, type Credentials } from './api'
+import { claimCredentials, explain, type ContestPass } from './api'
 import ThemeMenu from './ThemeMenu.vue'
 import ClubBadge from './ClubBadge.vue'
 import ChongqingStamp from './ChongqingStamp.vue'
 import EnvelopePocket from './EnvelopePocket.vue'
 import RiverCity from './RiverCity.vue'
 
-const labels = { username: '比赛账号', password: '比赛密码' }
+const labels = { username: '比赛账号', password: '比赛密码', eventGroup: '赛事群' }
+type CopyField = keyof typeof labels
 const credentials = shallowRef<ContestPass>()
 const showPassword = ref(true)
 const studentId = ref('')
 const code = ref('')
 const busy = ref(false)
 const error = ref('')
-const copied = ref<keyof Credentials | ''>('')
+const copied = ref<CopyField | ''>('')
 const saved = ref(false)
 const input = ref<HTMLInputElement>()
 const heading = ref<HTMLHeadingElement>()
@@ -55,13 +56,14 @@ async function claim() {
   }
 }
 
-async function copy(field: keyof Credentials) {
+async function copy(field: CopyField) {
   const current = credentials.value
-  if (!current) return
+  const value = current?.[field]
+  if (!value) return
   error.value = ''
   copied.value = ''
   try {
-    await navigator.clipboard.writeText(current[field])
+    await navigator.clipboard.writeText(value)
     if (credentials.value === current) copied.value = field
   } catch {
     if (credentials.value !== current) return
@@ -153,23 +155,25 @@ function clear() {
           <div v-else class="result">
             <p class="salutation"><template v-if="credentials.name">{{ credentials.name }}同学，</template>见信好！</p>
             <div class="pass">
-              <div v-for="(label, field) in labels" :key="field" class="pass-row">
-                <div class="pass-field">
-                  <span class="pass-label">{{ label }}</span>
-                  <code v-if="field !== 'password' || showPassword" :class="field" dir="ltr">{{ credentials[field] }}</code>
-                  <span v-else class="masked" aria-label="密码已隐藏">••••••••</span>
+              <template v-for="(label, field) in labels" :key="field">
+                <div v-if="credentials[field]" class="pass-row">
+                  <div class="pass-field">
+                    <span class="pass-label">{{ label }}</span>
+                    <code v-if="field !== 'password' || showPassword" :class="field" dir="ltr">{{ credentials[field] }}</code>
+                    <span v-else class="masked" aria-label="密码已隐藏">••••••••</span>
+                  </div>
+                  <div class="actions">
+                    <button v-if="field === 'password'" type="button" class="ghost"
+                      :aria-label="showPassword ? '隐藏密码' : '显示密码'" @click="showPassword = !showPassword; error = ''">
+                      <EyeOff v-if="showPassword" /><Eye v-else />
+                    </button>
+                    <button type="button" class="ghost copy" :aria-label="'复制' + label" @click="copy(field)">
+                      <Check v-if="copied === field" /><Copy v-else />
+                      <span>{{ copied === field ? '已复制' : '复制' }}</span>
+                    </button>
+                  </div>
                 </div>
-                <div class="actions">
-                  <button v-if="field === 'password'" type="button" class="ghost"
-                    :aria-label="showPassword ? '隐藏密码' : '显示密码'" @click="showPassword = !showPassword; error = ''">
-                    <EyeOff v-if="showPassword" /><Eye v-else />
-                  </button>
-                  <button type="button" class="ghost copy" :aria-label="'复制' + label" @click="copy(field)">
-                    <Check v-if="copied === field" /><Copy v-else />
-                    <span>{{ copied === field ? '已复制' : '复制' }}</span>
-                  </button>
-                </div>
-              </div>
+              </template>
               <div v-if="credentials.room" class="pass-row">
                 <span class="pass-label">考场号</span><b>{{ credentials.room }}</b>
               </div>

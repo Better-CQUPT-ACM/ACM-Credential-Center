@@ -63,7 +63,7 @@ func TestRosterImports(t *testing.T) {
 			t.Fatalf("exposed %s", marker)
 		}
 	}
-	checkClaim(t, f.redeem("0088", issued[1][1]), "acct-secret-B", "pwd-secret-B", "乙", "春季赛", "005")
+	checkClaim(t, f.redeem("0088", issued[1][1]), "acct-secret-B", "pwd-secret-B", "乙", "春季赛", "005", "")
 	if stats := f.get(t, "events"); !strings.Contains(stats, `"total":3`) || !strings.Contains(stats, `"claimed":1`) {
 		t.Fatal("bad counts")
 	}
@@ -113,6 +113,11 @@ func TestPostgresRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.Close()
+	// Simulate a pre-upgrade database with an existing event.
+	if _, err := db.Exec(`ALTER TABLE events DROP COLUMN event_group;
+		INSERT INTO events(name,starts,ends) VALUES('legacy',0,1)`); err != nil {
+		t.Fatal(err)
+	}
 	missing := filepath.Join(t.TempDir(), "absent")
 	if _, err := repository.Open(dsn, missing); err == nil {
 		t.Fatal("replaced missing key")
@@ -132,6 +137,10 @@ func TestPostgresRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	events, err := store.Events()
+	if err != nil || len(events) != 1 || events[0].Name != "legacy" || events[0].EventGroup != "" {
+		t.Fatal("legacy event did not upgrade with an empty group")
+	}
 	var ok bool
 	if err := db.QueryRow("SELECT NOT EXISTS(SELECT FROM sessions) AND EXISTS(SELECT FROM audit_logs)").Scan(&ok); err != nil || !ok {
 		t.Fatal("sessions survived restart or audit missing")

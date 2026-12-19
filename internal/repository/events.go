@@ -13,7 +13,7 @@ import (
 )
 
 func (s *Store) Events() ([]model.Event, error) {
-	rows, err := s.db.Query(`SELECT e.id,e.name,e.starts,e.ends,count(p.id),count(t.claimed),s.interval_seconds
+	rows, err := s.db.Query(`SELECT e.id,e.name,e.event_group,e.starts,e.ends,count(p.id),count(t.claimed),s.interval_seconds
  FROM events e JOIN mail_schedules s ON s.event_id=e.id LEFT JOIN participants p ON p.event_id=e.id
  LEFT JOIN claim_tokens t ON t.person_id=p.id AND t.revoked IS NULL
  GROUP BY e.id,s.event_id ORDER BY e.id DESC`)
@@ -25,7 +25,7 @@ func (s *Store) Events() ([]model.Event, error) {
 	for rows.Next() {
 		var v model.Event
 		var start, end int64
-		if err = rows.Scan(&v.ID, &v.Name, &start, &end, &v.Total, &v.Claimed, &v.MailIntervalSeconds); err != nil {
+		if err = rows.Scan(&v.ID, &v.Name, &v.EventGroup, &start, &end, &v.Total, &v.Claimed, &v.MailIntervalSeconds); err != nil {
 			return nil, err
 		}
 		v.Starts = time.UnixMilli(start).UTC()
@@ -40,8 +40,9 @@ func (s *Store) Events() ([]model.Event, error) {
 
 func (t *Tx) Create(v *model.Event) error {
 	return t.tx.QueryRow(`WITH added AS (
-		INSERT INTO events(name,starts,ends) VALUES($1,$2,$3) RETURNING id
-	) INSERT INTO mail_schedules(event_id) SELECT id FROM added RETURNING event_id,interval_seconds`, v.Name, v.Starts.UnixMilli(), v.Ends.UnixMilli()).Scan(&v.ID, &v.MailIntervalSeconds)
+		INSERT INTO events(name,event_group,starts,ends) VALUES($1,$2,$3,$4) RETURNING id
+	) INSERT INTO mail_schedules(event_id) SELECT id FROM added RETURNING event_id,interval_seconds`,
+		v.Name, v.EventGroup, v.Starts.UnixMilli(), v.Ends.UnixMilli()).Scan(&v.ID, &v.MailIntervalSeconds)
 }
 func (s *Store) Participants(eid int64) ([]model.Participant, error) {
 	rows, err := s.db.Query(`SELECT p.id,p.name,p.student_id,p.email,p.category,p.college,p.exam_room,t.claimed,
@@ -235,8 +236,8 @@ func (s *Store) Claim(studentID string, tag []byte) (model.ClaimResult, error) {
 			JOIN credentials c ON c.person_id=p.id AND c.event_id=e.id
 			WHERE t.digest=$2 AND t.claimed IS NULL AND t.revoked IS NULL AND t.person_id=p.id
 			AND p.student_id<>'' AND p.student_id=$3 AND e.starts<=$1 AND e.ends>$1
-			RETURNING p.id,e.id,c.sealed,p.name,e.name,p.exam_room`, t, tag, studentID).
-			Scan(&pid, &eid, &encrypted, &result.Name, &result.EventName, &result.Room)
+			RETURNING p.id,e.id,c.sealed,p.name,e.name,e.event_group,p.exam_room`, t, tag, studentID).
+			Scan(&pid, &eid, &encrypted, &result.Name, &result.EventName, &result.EventGroup, &result.Room)
 		if err == sql.ErrNoRows {
 			return model.InvalidClaim
 		}

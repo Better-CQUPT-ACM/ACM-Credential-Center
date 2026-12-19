@@ -131,15 +131,15 @@ test('学号、兑换码缺失或错配的提示相同，空格和不可见字�
   assert.ok(!validStudentId('1'.repeat(65)))
 })
 
-test('参赛凭证保留原始账号密码、姓名、赛事和考场，忽略其他字段', async t => {
-  const pass = { username: ' 00account ', password: ' oO0 Il1 ', name: '李思齐', eventName: '程序设计竞赛', room: '003' }
+test('参赛凭证保留原始账号密码、姓名、赛事、赛事群和考场，忽略其他字段', async t => {
+  const pass = { username: ' 00account ', password: ' oO0 Il1 ', name: '李思齐', eventName: '程序设计竞赛', eventGroup: '001234567', room: '003' }
   t.mock.method(globalThis, 'fetch', async () => Response.json({ ...pass, code: 'not-for-display', studentId: '01', email: 'a@example.org' }))
   assert.deepEqual(await claimCredentials('01', 'example'), pass)
 })
 
-test('空考场或格式异常的附加信息不影响领取，也不触发二次请求', async t => {
+test('空考场、空赛事群或格式异常的附加信息不影响领取，也不触发二次请求', async t => {
   const pair = { username: 'account', password: 'sample' }
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ ...pair, name: {}, eventName: null, room: ' ' }))
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ...pair, name: {}, eventName: null, eventGroup: '  ', room: ' ' }))
   assert.deepEqual(await claimCredentials('01', 'example'), pair)
   assert.equal(fetch.mock.callCount(), 1)
 })

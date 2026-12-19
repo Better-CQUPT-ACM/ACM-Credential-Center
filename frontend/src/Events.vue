@@ -10,7 +10,8 @@ const props = defineProps<{ api: AdminApi }>()
 const contests = ref<Contest[]>([])
 const active = ref<Contest>()
 const creating = ref(false)
-const draft = ref({ name: '', startsAt: '', endsAt: '' })
+const emptyDraft = { name: '', eventGroup: '', startsAt: '', endsAt: '' }
+const draft = ref({ ...emptyDraft })
 const busy = ref(false)
 const error = ref('')
 const now = ref(Date.now())
@@ -34,7 +35,7 @@ onMounted(overview)
 
 async function createContest() {
   if (busy.value) return
-  const { name, startsAt, endsAt } = draft.value
+  const { name, eventGroup, startsAt, endsAt } = draft.value
   const start = new Date(startsAt)
   const end = new Date(endsAt)
   if (!name.trim() || !(start < end)) {
@@ -44,7 +45,7 @@ async function createContest() {
   busy.value = true
   error.value = ''
   try {
-    await props.api('/events', { name: name.trim(), startsAt: start.toISOString(), endsAt: end.toISOString() })
+    await props.api('/events', { name: name.trim(), eventGroup, startsAt: start.toISOString(), endsAt: end.toISOString() })
     creating.value = false
     await overview()
   } catch (e) {
@@ -55,7 +56,7 @@ async function createContest() {
 }
 
 function newContest() {
-  draft.value = { name: '', startsAt: '', endsAt: '' }
+  draft.value = { ...emptyDraft }
   error.value = ''
   creating.value = true
 }
@@ -91,6 +92,9 @@ function newContest() {
     <Modal v-if="creating" title="新建赛事" :busy="busy" @close="creating = false; error = ''">
       <form class="stack" @submit.prevent="createContest">
         <label class="field">赛事名称<input v-model.trim="draft.name" required maxlength="100" :disabled="busy" /></label>
+        <label class="field">赛事群（选填）
+          <input v-model.trim="draft.eventGroup" placeholder="群号或入群链接，领取成功后显示" maxlength="256" :disabled="busy" />
+        </label>
         <label class="field">开始领取<input v-model="draft.startsAt" type="datetime-local" required :disabled="busy" /></label>
         <label class="field">截止领取<input v-model="draft.endsAt" type="datetime-local" required :disabled="busy" /></label>
         <p v-if="error" role="alert" class="error">{{ error }}</p>

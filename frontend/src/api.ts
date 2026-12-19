@@ -15,6 +15,7 @@ export interface Credentials { username: string; password: string }
 export interface ContestPass extends Credentials {
   name?: string
   eventName?: string
+  eventGroup?: string
   room?: string
 }
 
@@ -31,7 +32,7 @@ export async function claimCredentials(studentId: string, code: string): Promise
     if (typeof result?.username === 'string' && result.username.trim()
       && typeof result.password === 'string' && result.password.trim()) {
       const pass: ContestPass = { username: result.username, password: result.password }
-      for (const key of ['name', 'eventName', 'room'] as const) {
+      for (const key of ['name', 'eventName', 'eventGroup', 'room'] as const) {
         const value = result[key]
         if (typeof value === 'string' && value.trim()) pass[key] = value.trim()
       }

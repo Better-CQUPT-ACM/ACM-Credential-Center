@@ -7,6 +7,7 @@ export const statuses = {
 export interface Contest {
   id: number
   name: string
+  eventGroup?: string
   startsAt: string
   endsAt: string
   total: number

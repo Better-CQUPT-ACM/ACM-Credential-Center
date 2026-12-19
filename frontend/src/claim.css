@@ -161,7 +161,7 @@ h1 {
   font-variant-numeric: slashed-zero;
 }
 .pass-row code { white-space: pre-wrap; user-select: all; letter-spacing: .025em }
-.pass-row .username { font-size: 17px }
+.pass-row .username, .pass-row .eventGroup { font-size: 17px }
 .pass-row .password { letter-spacing: .06em }
 .pass-row b { font: 600 16px/1.45 Consolas, Menlo, monospace }
 .char-guide { display: flex; padding-block: 9px; font-size: 12px; user-select: none }

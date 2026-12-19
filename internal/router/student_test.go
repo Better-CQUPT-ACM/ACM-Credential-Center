@@ -41,12 +41,12 @@ func TestClaimRequiresExactStudentID(t *testing.T) {
 func TestClaimBoundToCodeEvent(t *testing.T) {
 	f := setupEvent(t)
 	status(t, f.admin("events/1/participants", strings.NewReader(single), ""), 204)
-	status(t, f.admin("events", strings.NewReader(`{"name":"秋季决赛","startsAt":"2020-01-01T00:00:00Z","endsAt":"2080-01-01T00:00:00Z"}`), ""), 200)
+	status(t, f.admin("events", strings.NewReader(`{"name":"秋季决赛","eventGroup":" 001234567 ","startsAt":"2020-01-01T00:00:00Z","endsAt":"2080-01-01T00:00:00Z"}`), ""), 200)
 	const other = `{"name":"参赛人乙","studentId":"0007","username":"second-login","password":"second-pass","examRoom":"北楼-003","email":"second@example.org"}`
 	status(t, f.admin("events/2/participants", strings.NewReader(other), ""), 204)
 	first := f.codes(t, "issue", "1")[0][1]
 	second := exportedCodes(t, f.admin("events/2/issue", strings.NewReader(`{"ids":[2]}`), ""))[0][1]
-	checkClaim(t, f.redeem("0007", second), "second-login", "second-pass", "参赛人乙", "秋季决赛", "北楼-003")
+	checkClaim(t, f.redeem("0007", second), "second-login", "second-pass", "参赛人乙", "秋季决赛", "北楼-003", "001234567")
 	if _, err := f.db.Exec("UPDATE events SET starts=0,ends=1 WHERE id=1"); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestClaimBoundToCodeEvent(t *testing.T) {
 		checkRejectedClaim(t, f.redeem("0007", code))
 	}
 	audit := f.get(t, "audit")
-	for _, marker := range []string{"参赛人乙", "秋季决赛", "北楼-003", "second-login", "second-pass", "second@example.org", second} {
+	for _, marker := range []string{"参赛人乙", "秋季决赛", "北楼-003", "001234567", "second-login", "second-pass", "second@example.org", second} {
 		if strings.Contains(audit, marker) {
 			t.Fatal("claim data leaked into an audit record")
 		}
