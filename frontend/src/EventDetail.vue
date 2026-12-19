@@ -6,20 +6,18 @@ import { canMail, mailActions, mailBatchLimit, mailCounts, mailFilters, mailRequ
   saveInterval, validInterval,
   type MailAction, type MailPlan, type MailReport, type MailState, type QueueAction } from './mail'
 import Enrollment from './Enrollment.vue'
+import EventForm from './EventForm.vue'
 import MailQueue from './MailQueue.vue'
 import Modal from './Modal.vue'
 import RosterAction from './RosterAction.vue'
 import RosterTable from './RosterTable.vue'
 import { dateText, download, eligible, emptyFilters, filterOptions, filterRoster, operations, participant, selectMatching,
-  statuses, summary, unclaimedCsv, type Contest, type Operation, type Participant } from './roster'
+  statuses, summary, unclaimedCsv, type Contest, type ContestDetails, type Operation, type Participant } from './roster'
 
 const props = defineProps<{ api: AdminApi; contest: Contest }>()
-const emit = defineEmits<{ back: [] }>()
+const emit = defineEmits<{ back: []; updated: [details: ContestDetails] }>()
 const endpoint = '/events/' + props.contest.id
-const eventGroup = ref(props.contest.eventGroup ?? '')
-const groupAction = computed(() => eventGroup.value ? '修改赛事群' : '补填赛事群')
-const groupDraft = ref<string>()
-const groupError = ref('')
+const editing = ref(false)
 const tabs = { roster: '选手名单', mail: '邮件通知' }
 const tab = ref<keyof typeof tabs>('roster')
 const rows = shallowRef<Participant[]>([])
@@ -95,22 +93,12 @@ function changeTab(next: keyof typeof tabs) {
   load()
 }
 
-async function saveGroup() {
-  const value = groupDraft.value
-  if (busy.value || value === undefined || value === eventGroup.value) return
-  busy.value = true
-  groupError.value = ''
-  try {
-    const saved = await props.api<{ eventGroup: string }>(endpoint + '/group', { eventGroup: value })
-    if (saved.eventGroup !== value) throw new Error()
-    eventGroup.value = saved.eventGroup
-    groupDraft.value = undefined
-    notice.value = eventGroup.value ? '赛事群已保存。' : '赛事群已清空。'
-  } catch (e) {
-    groupError.value = e instanceof RequestError ? e.message : '无法确认保存结果，请重新进入赛事核对。'
-  } finally {
-    busy.value = false
-  }
+function eventSaved(details: ContestDetails) {
+  const windowChanged = details.startsAt !== props.contest.startsAt || details.endsAt !== props.contest.endsAt
+  editing.value = false
+  emit('updated', details)
+  notice.value = '赛事信息已保存。'
+  if (windowChanged) load(notice.value)
 }
 
 async function updateInterval() {
@@ -204,14 +192,12 @@ function exportUnclaimed() {
     </div>
   </div>
   <section class="card stack">
-    <h1>{{ contest.name }}</h1>
-    <p class="muted">{{ dateText(contest.startsAt) }} 至 {{ dateText(contest.endsAt) }}</p>
-    <div class="row">
-      <p v-if="eventGroup" class="muted">赛事群　{{ eventGroup }}</p>
-      <button :disabled="busy" @click="groupDraft = eventGroup; groupError = ''">
-        <Pencil />{{ groupAction }}
-      </button>
+    <div class="row spread">
+      <h1>{{ contest.name }}</h1>
+      <button :disabled="busy" @click="editing = true"><Pencil />编辑赛事</button>
     </div>
+    <p class="muted">{{ dateText(contest.startsAt) }} 至 {{ dateText(contest.endsAt) }}</p>
+    <p v-if="contest.eventGroup" class="muted">赛事群　{{ contest.eventGroup }}</p>
     <nav class="event-tabs" aria-label="赛事详情">
       <button v-for="(label, key) in tabs" :key="key" :aria-pressed="tab === key" :disabled="busy"
         @click="changeTab(key)">{{ label }}</button>
@@ -306,20 +292,7 @@ function exportUnclaimed() {
     @close="enrollment = undefined" @complete="filters = emptyFilters(); load($event)" />
   <RosterAction v-if="action" v-bind="action" :contest="contest" :api="api"
     @close="action = undefined" @complete="load" />
-  <Modal v-if="groupDraft !== undefined" :title="groupAction" :busy="busy" @close="groupDraft = undefined">
-    <form class="stack" @submit.prevent="saveGroup">
-      <label class="field">赛事群（选填）
-        <input v-model.trim="groupDraft" placeholder="群号或入群链接" maxlength="256" :disabled="busy" />
-      </label>
-      <p class="muted">修改仅对后续兑换生效，无需重发兑换码。清空后，兑换页将隐藏赛事群。</p>
-      <p v-if="groupError" class="error" role="alert">{{ groupError }}</p>
-      <div class="row end">
-        <button v-if="eventGroup" type="button" :disabled="busy || !groupDraft" @click="groupDraft = ''">清空</button>
-        <button type="button" :disabled="busy" @click="groupDraft = undefined">取消</button>
-        <button class="primary" :disabled="busy || groupDraft === eventGroup">{{ eventGroup && !groupDraft ? '确认清空' : '保存' }}</button>
-      </div>
-    </form>
-  </Modal>
+  <EventForm v-if="editing" :api="api" :contest="contest" @close="editing = false" @saved="eventSaved" />
   <Modal v-if="pendingMail" :title="mailActions[pendingMail.action]" :busy="busy" @close="pendingMail = undefined">
     <p>向 {{ pendingMail.recipients }} 发送「{{ contest.name }}」的领取通知？</p>
     <template v-if="pendingMail.action === 'resend'">

@@ -8,6 +8,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -19,31 +20,34 @@ func invalidNameRune(r rune) bool {
 	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
 }
 
-func normalizeEventGroup(group string) (string, error) {
-	if strings.IndexFunc(group, invalidNameRune) >= 0 {
-		return "", model.Invalid("赛事群不能包含换行、控制字符或隐藏格式字符")
-	}
-	group = strings.TrimSpace(group)
-	if len([]rune(group)) > 256 {
-		return "", model.Invalid("赛事群不能超过 256 个字符")
-	}
-	return group, nil
-}
-
-func (s *Service) Create(session model.Session, v *model.Event) error {
+func normalizeEvent(v *model.EventDetails) error {
 	if strings.IndexFunc(v.Name, invalidNameRune) >= 0 {
 		return model.Invalid("赛事名称不能包含换行、控制字符或隐藏格式字符")
 	}
 	v.Name = strings.TrimSpace(v.Name)
-	v.Total, v.Claimed = 0, 0
-	if v.Name == "" || len([]rune(v.Name)) > 100 || v.Starts.IsZero() || v.Ends.UnixMilli() <= v.Starts.UnixMilli() {
-		return model.Invalid("请填写赛事名称和有效的领取时段")
+	if v.Name == "" || len([]rune(v.Name)) > 100 {
+		return model.Invalid("赛事名称须为 1 至 100 个字符")
 	}
-	group, err := normalizeEventGroup(v.EventGroup)
-	if err != nil {
+	if strings.IndexFunc(v.EventGroup, invalidNameRune) >= 0 {
+		return model.Invalid("赛事群不能包含换行、控制字符或隐藏格式字符")
+	}
+	v.EventGroup = strings.TrimSpace(v.EventGroup)
+	if len([]rune(v.EventGroup)) > 256 {
+		return model.Invalid("赛事群不能超过 256 个字符")
+	}
+	if v.Starts.IsZero() || v.Ends.IsZero() || v.Ends.UnixMilli() <= v.Starts.UnixMilli() {
+		return model.Invalid("请填写领取时段，截止时间须晚于开始时间")
+	}
+	v.Starts = v.Starts.UTC().Truncate(time.Millisecond)
+	v.Ends = v.Ends.UTC().Truncate(time.Millisecond)
+	return nil
+}
+
+func (s *Service) Create(session model.Session, v *model.Event) error {
+	if err := normalizeEvent(&v.EventDetails); err != nil {
 		return err
 	}
-	v.EventGroup = group
+	v.Total, v.Claimed = 0, 0
 
 	return s.store.AdminWrite(session.Key, func(tx *repository.Tx) error {
 		if err := tx.Create(v); err != nil {
@@ -53,15 +57,42 @@ func (s *Service) Create(session model.Session, v *model.Event) error {
 	})
 }
 
-func (s *Service) SetEventGroup(session model.Session, eid int64, value string) (string, error) {
-	group, err := normalizeEventGroup(value)
-	if err != nil {
-		return "", err
+func (s *Service) EditEvent(session model.Session, eid int64, changes model.EventChanges) (model.EventDetails, error) {
+	var v model.EventDetails
+	if changes == (model.EventChanges{}) {
+		return v, model.Invalid("请提供要修改的赛事信息")
 	}
-	err = s.store.AdminWrite(session.Key, func(tx *repository.Tx) error {
-		return tx.SetEventGroup(eid, group)
+	err := s.store.AdminWrite(session.Key, func(tx *repository.Tx) error {
+		var err error
+		v, err = tx.EventForUpdate(eid)
+		if err != nil {
+			return err
+		}
+		if changes.Name != nil {
+			v.Name = *changes.Name
+		}
+		if changes.EventGroup != nil {
+			v.EventGroup = *changes.EventGroup
+		}
+		if changes.Starts != nil {
+			v.Starts = *changes.Starts
+		}
+		if changes.Ends != nil {
+			v.Ends = *changes.Ends
+		}
+		if err := normalizeEvent(&v); err != nil {
+			return err
+		}
+		if err := tx.UpdateEvent(eid, v); err != nil {
+			return err
+		}
+		action := "修改赛事"
+		if changes.Name == nil && changes.Starts == nil && changes.Ends == nil {
+			action = "修改赛事群"
+		}
+		return tx.Audit(action, fmt.Sprintf("赛事 #%d", eid))
 	})
-	return group, err
+	return v, err
 }
 
 func (s *Service) Batch(session model.Session, eid int64, op string, ids []int64) ([]byte, error) {

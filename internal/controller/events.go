@@ -30,6 +30,19 @@ func eventID(c *gin.Context) int64 {
 	}
 	return id
 }
+func (h *Controller) EditEvent(c *gin.Context) {
+	id := eventID(c)
+	if id == 0 {
+		return
+	}
+	var changes model.EventChanges
+	if !decode(c, &changes) {
+		middleware.Fail(c, model.Invalid("请求格式有误"))
+		return
+	}
+	saved, err := h.App.EditEvent(middleware.Session(c), id, changes)
+	reply(c, saved, err)
+}
 func (h *Controller) SetEventGroup(c *gin.Context) {
 	id := eventID(c)
 	if id == 0 {
@@ -42,8 +55,8 @@ func (h *Controller) SetEventGroup(c *gin.Context) {
 		middleware.Fail(c, model.Invalid("请提供赛事群，清空时请传空字符串"))
 		return
 	}
-	group, err := h.App.SetEventGroup(middleware.Session(c), id, *form.EventGroup)
-	reply(c, gin.H{"eventGroup": group}, err)
+	saved, err := h.App.EditEvent(middleware.Session(c), id, model.EventChanges{EventGroup: form.EventGroup})
+	reply(c, gin.H{"eventGroup": saved.EventGroup}, err)
 }
 func (h *Controller) Participants(c *gin.Context) {
 	id := eventID(c)

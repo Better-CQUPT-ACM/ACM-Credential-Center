@@ -154,6 +154,54 @@ func TestEditEventGroupAfterIssue(t *testing.T) {
 	}
 }
 
+func TestEditEventWindowAndName(t *testing.T) {
+	f := setupEvent(t)
+	status(t, f.upload(t, "roster.csv", []byte(sheetCSV), "false"), 200)
+	codes := f.codes(t, "issue", "1,2")
+	const path = "events/1/edit"
+	edit := func(body string) *httptest.ResponseRecorder {
+		return f.admin(path, strings.NewReader(body), "")
+	}
+	const rename = `{"name":" 春季决赛 "}`
+	status(t, perform(f.h, req("POST", "admin/"+path, strings.NewReader(rename))), 401)
+	r := req("POST", "admin/"+path, strings.NewReader(rename))
+	r.AddCookie(&http.Cookie{Name: "session", Value: f.session})
+	status(t, perform(f.h, r), 403)
+	status(t, f.admin("events/2/edit", strings.NewReader(rename), ""), 400)
+
+	status(t, edit(`{"eventGroup":"007","startsAt":"2079-02-01T08:30:45.123+08:00"}`), 200)
+	checkRejectedClaim(t, f.redeem("00032", codes[0][1]))
+	status(t, edit(rename), 200)
+	before := f.get(t, "events")
+	if !strings.Contains(before, `"startsAt":"2079-02-01T00:30:45.123Z"`) || !strings.Contains(before, `"name":"春季决赛"`) {
+		t.Fatal("rename lost the stored start time or was not persisted")
+	}
+	for _, bad := range []string{
+		`{}`, `{"id":2}`, `{"name":" "}`, `{"name":"a\nb"}`, `{"name":"` + strings.Repeat("名", 101) + `"}`,
+		`{"startsAt":"invalid"}`, `{"startsAt":"2080-01-01T00:00:00Z"}`,
+		`{"name":"不应保存","eventGroup":"","endsAt":"2079-01-01T00:00:00Z"}`,
+	} {
+		status(t, edit(bad), 400)
+	}
+	if f.get(t, "events") != before {
+		t.Fatal("invalid edit changed the event")
+	}
+	status(t, edit(`{"startsAt":"2020-01-01T00:00:00Z","endsAt":"2021-01-01T00:00:00Z"}`), 200)
+	checkRejectedClaim(t, f.redeem("00032", codes[0][1]))
+	if strings.Count(f.get(t, "events/1/participants"), `"status":"expired"`) != 2 {
+		t.Fatal("roster did not reflect the earlier deadline")
+	}
+	status(t, edit(`{"endsAt":"2080-02-01T00:00:00Z"}`), 200)
+	checkClaim(t, f.redeem("00032", codes[0][1]), "00123", " A1b ", "甲", "春季决赛", "", "007")
+	status(t, edit(`{"name":"新决赛","eventGroup":""}`), 200)
+	checkRejectedClaim(t, f.redeem("00032", codes[0][1]))
+	checkClaim(t, f.redeem("00033", codes[1][1]), "00987", "BBb2", "乙", "新决赛", "", "")
+	status(t, f.admin("events/1/delete-event", strings.NewReader(`{"name":"春季赛"}`), ""), 400)
+	if audit := f.get(t, "audit"); !strings.Contains(audit, "修改赛事") || strings.Contains(audit, "春季决赛") {
+		t.Fatal("missing or unsafe event edit audit")
+	}
+}
+
 func TestAtomicClaim(t *testing.T) {
 	f := setupEvent(t)
 	data := []byte(sheetCSV)

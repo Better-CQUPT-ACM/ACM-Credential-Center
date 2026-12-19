@@ -4,15 +4,41 @@ export const statuses = {
   pending: '待签发', issued: '已签发', claimed: '已领取', revoked: '已撤销', expired: '已过期',
 }
 
-export interface Contest {
-  id: number
+export interface ContestDetails {
   name: string
   eventGroup?: string
   startsAt: string
   endsAt: string
+}
+
+export interface Contest extends ContestDetails {
+  id: number
   total: number
   claimed: number
   mailIntervalSeconds: number
+}
+
+function localTime(value: string) {
+  const date = new Date(value)
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+  return local.toISOString().slice(0, date.getMilliseconds() ? 23 : date.getSeconds() ? 19 : 16)
+}
+
+export function contestDraft(contest?: ContestDetails) {
+  return {
+    name: contest?.name ?? '',
+    eventGroup: contest?.eventGroup ?? '',
+    startsAt: contest ? localTime(contest.startsAt) : '',
+    endsAt: contest ? localTime(contest.endsAt) : '',
+  }
+}
+
+export function contestChanges(draft: Required<ContestDetails>, original?: Required<ContestDetails>) {
+  const changes: Partial<ContestDetails> = {}
+  for (const key of ['name', 'eventGroup', 'startsAt', 'endsAt'] as const) {
+    if (draft[key] !== original?.[key]) changes[key] = draft[key]
+  }
+  return changes
 }
 
 export function windowStatus(contest: Contest, now: number) {

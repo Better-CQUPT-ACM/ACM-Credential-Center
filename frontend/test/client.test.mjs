@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { adminSession, auditPath, claimCredentials, deleteAudit, loginError, renewsSession, request, RequestError, validStudentId } from '../src/api.ts'
 import { canMail, mailCounts, mailPollDelay, mailProgressPath, mailRequest, mailState, mailStatuses, mailSubmission,
   processedPercent, queueRequest, retainMailSelection, saveInterval, validInterval } from '../src/mail.ts'
-import { eligible, emptyFilters, filterOptions, filterRoster, importFields, parseCodes, participant, profile,
+import { contestChanges, contestDraft, eligible, emptyFilters, filterOptions, filterRoster, importFields, parseCodes, participant, profile,
   profileColumns, requiredField, selectMatching, statuses, summary, templateCsv, unclaimedCsv, windowStatus } from '../src/roster.ts'
 
 const people = Object.keys(statuses).map((status, id) => ({ id, status, email: status + '@example.com', claimedAt: null }))
@@ -502,6 +502,26 @@ test('仅未领取且缺学号的记录可补录，补录前禁止签发、换�
     assert.equal(eligible(row, 'revoke'), row.status === 'issued')
     assert.ok(eligible(row, 'delete'))
     for (const op of ['issue', 'reissue', 'export']) assert.equal(eligible(row, op), false)
+  }
+})
+
+test('编辑赛事按本地时间回填，只提交修改的字段，可保留精度或清空赛事群', () => {
+  const previous = process.env.TZ
+  process.env.TZ = 'America/New_York'
+  try {
+    const original = contestDraft({
+      name: '春季赛', eventGroup: '007', startsAt: '2028-03-12T06:30:20.123Z', endsAt: '2028-03-12T07:30:00Z',
+    })
+    assert.equal(original.startsAt, '2028-03-12T01:30:20.123')
+    assert.equal(original.endsAt, '2028-03-12T03:30')
+    assert.deepEqual(contestChanges(original, original), {})
+    assert.deepEqual(contestChanges({ ...original, name: '春季决赛' }, original), { name: '春季决赛' })
+    assert.deepEqual(contestChanges({ ...original, eventGroup: '', endsAt: '2028-03-12T04:00' }, original),
+      { eventGroup: '', endsAt: '2028-03-12T04:00' })
+    assert.deepEqual(contestChanges(original), original)
+  } finally {
+    if (previous === undefined) delete process.env.TZ
+    else process.env.TZ = previous
   }
 })
 

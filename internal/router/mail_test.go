@@ -130,6 +130,8 @@ func TestMailDelivery(t *testing.T) {
 	if queued[0].Status != "queued" || queued[1].Status != "queued" {
 		t.Fatal("not queued")
 	}
+	// A pending notification should use the details at dispatch, not at enqueue.
+	status(t, f.admin("events/1/edit", strings.NewReader(`{"name":"春季决赛","startsAt":"2021-01-01T00:00:00Z","endsAt":"2079-01-01T00:00:00Z"}`), ""), 200)
 	f.runMail(t, app)
 	first := f.waitMail(t, 1, "accepted")
 	second := f.waitMail(t, 2, "unknown")
@@ -144,8 +146,8 @@ func TestMailDelivery(t *testing.T) {
 	for range 2 {
 		msg := <-provider.sent
 		seen[msg.To] = msg.Code
-		if msg.Event != "春季赛" || msg.Name == "" {
-			t.Fatal("missing template data")
+		if msg.Event != "春季决赛" || msg.Name == "" || msg.Starts.UTC().Year() != 2021 || msg.Ends.UTC().Year() != 2079 {
+			t.Fatal("missing or stale template data")
 		}
 	}
 	for _, row := range issued {

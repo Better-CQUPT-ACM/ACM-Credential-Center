@@ -45,15 +45,26 @@ func (t *Tx) Create(v *model.Event) error {
 		v.Name, v.EventGroup, v.Starts.UnixMilli(), v.Ends.UnixMilli()).Scan(&v.ID, &v.MailIntervalSeconds)
 }
 
-func (t *Tx) SetEventGroup(eid int64, group string) error {
-	result, err := t.tx.Exec("UPDATE events SET event_group=$1 WHERE id=$2", group, eid)
+func (t *Tx) EventForUpdate(eid int64) (model.EventDetails, error) {
+	var v model.EventDetails
+	var start, end int64
+	err := t.tx.QueryRow(`SELECT name,event_group,starts,ends FROM events WHERE id=$1 FOR UPDATE`, eid).
+		Scan(&v.Name, &v.EventGroup, &start, &end)
+	if err == sql.ErrNoRows {
+		return v, model.Invalid("赛事不存在")
+	}
 	if err != nil {
-		return err
+		return v, err
 	}
-	if n, _ := result.RowsAffected(); n != 1 {
-		return model.Invalid("赛事不存在")
-	}
-	return t.Audit("修改赛事群", fmt.Sprintf("赛事 #%d", eid))
+	v.Starts = time.UnixMilli(start).UTC()
+	v.Ends = time.UnixMilli(end).UTC()
+	return v, nil
+}
+
+func (t *Tx) UpdateEvent(eid int64, v model.EventDetails) error {
+	_, err := t.tx.Exec(`UPDATE events SET name=$1,event_group=$2,starts=$3,ends=$4 WHERE id=$5`,
+		v.Name, v.EventGroup, v.Starts.UnixMilli(), v.Ends.UnixMilli(), eid)
+	return err
 }
 
 func (s *Store) Participants(eid int64) ([]model.Participant, error) {

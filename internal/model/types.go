@@ -4,15 +4,26 @@ import (
 	"time"
 )
 
+type EventDetails struct {
+	Name       string    `json:"name"`
+	EventGroup string    `json:"eventGroup,omitempty"`
+	Starts     time.Time `json:"startsAt"`
+	Ends       time.Time `json:"endsAt"`
+}
+
 type Event struct {
-	Total               int       `json:"total"`
-	Claimed             int       `json:"claimed"`
-	ID                  int64     `json:"id"`
-	Name                string    `json:"name"`
-	EventGroup          string    `json:"eventGroup,omitempty"`
-	Starts              time.Time `json:"startsAt"`
-	Ends                time.Time `json:"endsAt"`
-	MailIntervalSeconds int       `json:"mailIntervalSeconds"`
+	EventDetails
+	Total               int   `json:"total"`
+	Claimed             int   `json:"claimed"`
+	ID                  int64 `json:"id"`
+	MailIntervalSeconds int   `json:"mailIntervalSeconds"`
+}
+
+type EventChanges struct {
+	Name       *string    `json:"name"`
+	EventGroup *string    `json:"eventGroup"`
+	Starts     *time.Time `json:"startsAt"`
+	Ends       *time.Time `json:"endsAt"`
 }
 
 type Participant struct {
