@@ -71,6 +71,59 @@ func TestRosterImports(t *testing.T) {
 
 const single = `{"name":"甲","studentId":"0007","username":"id-a","password":"pass-a","email":"new@example.org"}`
 
+func TestEditParticipant(t *testing.T) {
+	f := setupEvent(t)
+	status(t, f.upload(t, "input.csv", []byte(sheetCSV), "false"), 200)
+	code := f.codes(t, "issue", "1")[0][1]
+	const path = "events/1/participants/edit"
+	edit := func(body string) *httptest.ResponseRecorder {
+		return f.admin(path, strings.NewReader(body), "")
+	}
+	const update = `{"id":1,"name":" 新姓名 ","studentId":"00Ab01","email":"updated@example.org","category":"个人","college":"学院","examRoom":"001"}`
+	status(t, perform(f.h, req("POST", "admin/"+path, strings.NewReader(update))), 401)
+	r := req("POST", "admin/"+path, strings.NewReader(update))
+	r.AddCookie(&http.Cookie{Name: "session", Value: f.session})
+	status(t, perform(f.h, r), 403)
+	status(t, f.admin("events", strings.NewReader(`{"name":"别场","startsAt":"2020-01-01T00:00:00Z","endsAt":"2080-01-01T00:00:00Z"}`), ""), 200)
+	status(t, f.admin("events/2/participants/edit", strings.NewReader(update), ""), 400)
+	before := f.get(t, "events/1/participants")
+	for _, bad := range []string{
+		`{}`, `{"id":1}`, `{"id":0,"name":"甲"}`, `{"id":99,"name":"甲"}`, `{"id":1,"name":" "}`,
+		`{"id":1,"studentId":" 003"}`, `{"id":1,"studentId":100}`, `{"id":1,"studentId":""}`,
+		`{"id":1,"name":"重复","studentId":"00033"}`, `{"id":1,"email":"B@example.org","examRoom":"001"}`,
+		`{"id":1,"email":"invalid"}`, `{"id":1,"email":"+formula@example.org"}`, `{"id":1,"college":"\u0000"}`,
+		`{"id":1,"username":"other"}`, `{"id":1,"password":"other"}`, `{"id":1,"status":"pending"}`,
+	} {
+		status(t, edit(bad), 400)
+	}
+	if f.get(t, "events/1/participants") != before {
+		t.Fatal("invalid edit changed the roster")
+	}
+	status(t, edit(update), 204)
+	status(t, edit(`{"id":1,"college":""}`), 204)
+	var list []model.Participant
+	if json.Unmarshal([]byte(f.get(t, "events/1/participants")), &list) != nil || len(list) != 2 ||
+		list[0].ID != 1 || list[0].Status != "issued" || list[0].Name != "新姓名" || list[0].StudentID != "00Ab01" ||
+		list[0].College != "" || list[0].Category != "个人" || list[0].ExamRoom != "001" || list[1].Name != "乙" {
+		t.Fatal("partial update lost fields or changed another participant")
+	}
+	if row := f.codes(t, "export", "1")[0]; row[0] != "updated@example.org" || row[1] != code {
+		t.Fatal("edit changed the code or left the previous email")
+	}
+	checkRejectedClaim(t, f.redeem("00032", code))
+	checkClaim(t, f.redeem("00Ab01", code), "00123", " A1b ", "新姓名", "春季赛", "001", "")
+	status(t, edit(`{"id":1,"studentId":"0099","examRoom":""}`), 204)
+	checkRejectedClaim(t, f.redeem("0099", code))
+	if json.Unmarshal([]byte(f.get(t, "events/1/participants")), &list) != nil ||
+		list[0].Status != "claimed" || list[0].ClaimedAt == nil || list[0].StudentID != "0099" || list[0].ExamRoom != "" {
+		t.Fatal("editing a claimed participant changed their claim")
+	}
+	if audit := f.get(t, "audit"); strings.Count(audit, "修改选手信息") != 3 || strings.Contains(audit, "新姓名") ||
+		strings.Contains(audit, "00Ab01") || strings.Contains(audit, "updated@example.org") {
+		t.Fatal("incorrect or unsafe participant edit audit")
+	}
+}
+
 func TestAddDelete(t *testing.T) {
 	f := setupEvent(t)
 	const add = "events/1/participants"

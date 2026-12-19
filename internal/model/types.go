@@ -65,6 +65,14 @@ type Profile struct {
 	College   string `json:"college"`
 	ExamRoom  string `json:"examRoom"`
 }
+type ProfileChanges struct {
+	Name      *string `json:"name"`
+	StudentID *string `json:"studentId"`
+	Email     *string `json:"email"`
+	Category  *string `json:"category"`
+	College   *string `json:"college"`
+	ExamRoom  *string `json:"examRoom"`
+}
 type ImportResult struct {
 	Count int       `json:"count"`
 	Rows  []Profile `json:"rows,omitempty"`

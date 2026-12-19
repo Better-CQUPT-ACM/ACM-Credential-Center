@@ -51,6 +51,7 @@ func New(cfg *config.Config, s *service.Service) *gin.Engine {
 	admin.POST("/events/:id/group", h.SetEventGroup)
 	admin.GET("/events/:id/participants", h.Participants)
 	admin.POST("/events/:id/participants", h.AddParticipant)
+	admin.POST("/events/:id/participants/edit", h.EditParticipant)
 	admin.POST("/events/:id/import", h.Import)
 	admin.POST("/events/:id/student-id", h.FillStudentID)
 	admin.POST("/events/:id/delete-event", h.DeleteEvent)

@@ -125,6 +125,21 @@ func (h *Controller) AddParticipant(c *gin.Context) {
 	}
 	reply(c, nil, h.App.Add(middleware.Session(c), id, form.Profile, form.LoginPair))
 }
+func (h *Controller) EditParticipant(c *gin.Context) {
+	eid := eventID(c)
+	if eid == 0 {
+		return
+	}
+	var form struct {
+		ID int64 `json:"id"`
+		model.ProfileChanges
+	}
+	if !decode(c, &form) || form.ID <= 0 {
+		middleware.Fail(c, model.Invalid("请指定选手和有效的报名信息"))
+		return
+	}
+	reply(c, nil, h.App.EditParticipant(middleware.Session(c), eid, form.ID, form.ProfileChanges))
+}
 func (h *Controller) FillStudentID(c *gin.Context) {
 	eid := eventID(c)
 	if eid == 0 {

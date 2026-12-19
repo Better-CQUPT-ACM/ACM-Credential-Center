@@ -58,6 +58,30 @@ func (s *Service) Add(session model.Session, eid int64, profile model.Profile, p
 	return err
 }
 
+func (s *Service) EditParticipant(session model.Session, eid, pid int64, changes model.ProfileChanges) error {
+	if changes == (model.ProfileChanges{}) {
+		return model.Invalid("请提供要修改的选手信息")
+	}
+	for _, field := range []struct {
+		name  string
+		value *string
+	}{
+		{"姓名", changes.Name}, {"学号", changes.StudentID}, {"邮箱", changes.Email},
+		{"类别", changes.Category}, {"学院", changes.College}, {"考场号", changes.ExamRoom},
+	} {
+		if field.value != nil {
+			value, err := participantField(field.name, *field.value)
+			if err != nil {
+				return err
+			}
+			*field.value = value
+		}
+	}
+	return s.store.AdminWrite(session.Key, func(tx *repository.Tx) error {
+		return tx.EditParticipant(eid, pid, changes)
+	})
+}
+
 func (s *Service) writeRows(session model.Session, eid int64, headers []string, rows [][]string, preview bool) (model.ImportResult, error) {
 	var result model.ImportResult
 	err := s.store.AdminWrite(session.Key, func(tx *repository.Tx) error {
@@ -151,25 +175,35 @@ func parseParticipant(headers, row []string, line int) (model.Profile, model.Log
 		if col < len(row) {
 			value = row[col]
 		}
-		optional := name == "类别" || name == "学院" || name == "考场号"
-		if len(value) > 1024 || strings.ContainsRune(value, 0) || !utf8.ValidString(value) || (!optional && strings.TrimSpace(value) == "") {
-			return profile, pair, model.Invalid(fmt.Sprintf("第 %d 行%s为空、过长或编码错误", line, name))
-		}
-		if name == "学号" && !validStudentID(value) {
-			return profile, pair, model.Invalid(fmt.Sprintf("第 %d 行%s", line, invalidStudentID))
-		}
-		if name != "账户" && name != "密码" && name != "学号" {
-			value = strings.TrimSpace(value)
+		value, err := participantField(name, value)
+		if err != nil {
+			return profile, pair, model.Invalid(fmt.Sprintf("第 %d 行%s", line, err))
 		}
 		*fields[name] = value
 	}
-	address := profile.Email
-	parsed, err := mail.ParseAddress(address)
-	if err != nil || parsed.Address != address || len(address) > 254 || strings.ContainsRune("=+-@＝＋－＠", []rune(address)[0]) || strings.IndexFunc(address, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) >= 0 {
-		return profile, pair, model.Invalid(fmt.Sprintf("第 %d 行邮箱格式无效或可能触发表格公式", line))
-	}
 	return profile, pair, nil
 }
+
+func participantField(name, value string) (string, error) {
+	optional := name == "类别" || name == "学院" || name == "考场号"
+	if len(value) > 1024 || strings.ContainsRune(value, 0) || !utf8.ValidString(value) || (!optional && strings.TrimSpace(value) == "") {
+		return "", model.Invalid(name + "为空、过长或编码错误")
+	}
+	if name == "学号" && !validStudentID(value) {
+		return "", invalidStudentID
+	}
+	if name != "账户" && name != "密码" && name != "学号" {
+		value = strings.TrimSpace(value)
+	}
+	if name == "邮箱" {
+		parsed, err := mail.ParseAddress(value)
+		if err != nil || parsed.Address != value || len(value) > 254 || strings.ContainsRune("=+-@＝＋－＠", []rune(value)[0]) || strings.IndexFunc(value, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) >= 0 {
+			return "", model.Invalid("邮箱格式无效或可能触发表格公式")
+		}
+	}
+	return value, nil
+}
+
 func readCSV(file io.Reader) ([][]string, error) {
 	lines := bufio.NewScanner(file)
 	lines.Buffer(make([]byte, 24576), 24576)

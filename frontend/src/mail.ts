@@ -3,7 +3,7 @@ import type { Participant } from './roster'
 
 export const mailStatuses = {
   unsent: '待发送', queued: '排队中', sending: '发送中', accepted: '已受理',
-  delivered: '已送达', failed: '发送失败', unknown: '结果未知', cancelled: '已取消',
+  delivered: '已送达', failed: '发送失败', unknown: '结果未知', cancelled: '已取消', previous_address: '旧邮箱记录',
 }
 export const mailFilters = { ...mailStatuses, none: '无可用码' }
 
@@ -109,7 +109,7 @@ export function canMail(state: MailState, row: Participant, action: MailAction) 
   if (delivery.eligible !== true || row.status !== 'issued' || !row.studentId) return false
   if (action === 'send') return delivery.status === 'unsent' && validId(delivery.tokenId)
     && (state.queue?.id === 0 || validId(state.queue?.id))
-  return validId(delivery.jobId) && ['accepted', 'delivered', 'failed', 'unknown'].includes(delivery.status)
+  return validId(delivery.jobId) && ['accepted', 'delivered', 'failed', 'unknown', 'previous_address'].includes(delivery.status)
 }
 
 export const mailBatchLimit = 5000

@@ -67,7 +67,9 @@ export const importFields = {
 export const importHeader = Object.values(importFields).join(',')
 export const templateCsv = '\uFEFF' + importHeader + '\r\n'
 
-export function requiredField(key: string) {
+export function requiredField(key: string, original?: Profile) {
+  // 旧名单可能缺少姓名或学号，允许单独修正其他字段。
+  if (key === 'name' || key === 'studentId') return original?.[key] !== ''
   return !optionalKeys.some(optional => optional === key)
 }
 
@@ -76,6 +78,15 @@ export function profile(row: Partial<Profile>): Profile {
   const fields = {} as Profile
   for (const key of profileKeys) fields[key] = row[key] ?? ''
   return fields
+}
+
+export function profileChanges(draft: Profile, original: Profile) {
+  const changes: Partial<Profile> = {}
+  for (const key of profileKeys) {
+    const value = key === 'studentId' ? draft[key] : draft[key].trim()
+    if (value !== original[key]) changes[key] = value
+  }
+  return changes
 }
 
 export function participant(row: Participant): Participant {

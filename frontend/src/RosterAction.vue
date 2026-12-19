@@ -103,7 +103,7 @@ async function confirm() {
     <template v-if="mode === 'student-id'">
       <label class="field">学号<input v-model="studentId" type="text" autocomplete="off" autocapitalize="none" :spellcheck="false"
         :disabled="busy" required /></label>
-      <p class="error">请核对学号，补录后无法修改。已有有效码仍可使用。</p>
+      <p class="error">请核对学号，选手将使用补录的学号和原有效码领取。</p>
     </template>
     <p v-else-if="mode === 'delete'" class="error">选手和凭据将永久删除，未领取的码立即失效。已领账号和密码无法收回。</p>
     <p v-else-if="mode === 'revoke'">原码立即失效，选手资料保留。</p>

@@ -1,13 +1,19 @@
 <script setup lang="ts">
-import { ref, shallowRef } from 'vue'
+import { computed, reactive, ref, shallowRef } from 'vue'
 import { Download, Upload } from '@lucide/vue'
-import { type AdminApi, RequestError } from './api'
-import { download, importFields, importHeader, profile, requiredField, templateCsv, type Contest, type Profile } from './roster'
+import { type AdminApi, RequestError, validStudentId } from './api'
+import { download, importFields, importHeader, profile, profileChanges, profileColumns, requiredField, templateCsv,
+  type Contest, type Participant, type Profile } from './roster'
 import Modal from './Modal.vue'
 import RosterTable from './RosterTable.vue'
 
-const props = defineProps<{ mode: 'file' | 'single'; contest: Contest; api: AdminApi }>()
+const props = defineProps<{ mode: 'file' | 'single'; person?: Participant; contest: Contest; api: AdminApi }>()
 const emit = defineEmits<{ close: []; complete: [message: string] }>()
+const title = props.person ? '编辑选手' : props.mode === 'single' ? '添加选手' : '批量导入选手'
+const fields: Partial<typeof importFields> = props.person ? profileColumns : importFields
+const draft = reactive(profile(props.person ?? {}))
+const changes = computed(() => props.person ? profileChanges(draft, props.person) : undefined)
+const unchanged = computed(() => changes.value && !Object.keys(changes.value).length)
 const file = ref<File>()
 const preview = shallowRef<{ count: number; rows: Profile[] }>()
 const busy = ref(false)
@@ -32,10 +38,19 @@ function downloadTemplate() {
 }
 
 async function submit(event: Event) {
-  if (busy.value) return
+  if (busy.value || unchanged.value) return
   error.value = ''
   busy.value = true
   try {
+    if (props.person) {
+      if (changes.value?.studentId !== undefined && !validStudentId(draft.studentId)) {
+        error.value = '学号须为 1 至 64 个字符，不能包含空格或隐藏字符。'
+        return
+      }
+      await props.api(base + '/participants/edit', { id: props.person.id, ...changes.value })
+      emit('complete', '选手信息已保存。')
+      return
+    }
     if (props.mode === 'single') {
       const form = event.target as HTMLFormElement
       const values = Object.fromEntries(new FormData(form))
@@ -60,16 +75,17 @@ async function submit(event: Event) {
 </script>
 
 <template>
-  <Modal :busy="busy" :title="mode === 'single' ? '添加选手' : '批量导入选手'"
+  <Modal :busy="busy" :title="title"
     :class="preview ? 'import-dialog' : 'enroll-dialog'" @close="$emit('close')">
     <form class="stack" autocomplete="off" @submit.prevent="submit">
       <p class="muted">{{ contest.name }}</p>
       <div v-if="mode === 'single'" class="student-fields">
-        <label v-for="(label, key) in importFields" :key="key" class="field">
-          <span>{{ label }}<small v-if="!requiredField(key)" class="muted">（选填）</small></span>
-          <input :name="key" :required="requiredField(key)" :disabled="busy" :spellcheck="false"
-            :autocomplete="key === 'password' ? 'new-password' : 'off'"
-            :type="key === 'password' || key === 'username' ? 'password' : key === 'email' ? 'email' : 'text'" />
+        <label v-for="(label, key) in fields" :key="key" class="field">
+          <span>{{ label }}<small v-if="!requiredField(key, person)" class="muted">（选填）</small></span>
+          <input v-if="key === 'password' || key === 'username'" type="password" :name="key" required
+            :disabled="busy" :autocomplete="key === 'password' ? 'new-password' : 'off'" />
+          <input v-else v-model="draft[key]" :name="key" :required="requiredField(key, person)" :disabled="busy"
+            :spellcheck="false" autocapitalize="none" :type="key === 'email' ? 'email' : 'text'" />
         </label>
       </div>
       <template v-else>
@@ -95,11 +111,14 @@ async function submit(event: Event) {
         </template>
         <progress v-if="busy" aria-label="正在处理文件" />
       </template>
+      <p v-if="person" class="muted">比赛账号、密码和领取状态保持不变。</p>
+      <p v-if="changes?.studentId && person?.status === 'issued'">选手需使用新学号和原兑换码领取。</p>
+      <p v-if="changes?.email">排队中的邮件将使用新邮箱，保存不会自动补发。若原码已误发，请换码后再发送。</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <div class="row end">
         <button type="button" :disabled="busy" @click="$emit('close')">取消</button>
-        <button class="primary" :disabled="busy || (mode === 'file' && !file)">
-          {{ busy ? '处理中…' : mode === 'single' ? '确认添加' : preview ? '确认导入' : '校验并预览' }}
+        <button class="primary" :disabled="busy || unchanged || (mode === 'file' && !file)">
+          {{ busy ? '处理中…' : person ? '保存修改' : mode === 'single' ? '确认添加' : preview ? '确认导入' : '校验并预览' }}
         </button>
       </div>
     </form>

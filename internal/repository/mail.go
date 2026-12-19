@@ -84,13 +84,33 @@ func (t *Tx) SetMailInterval(eid int64, seconds int) error {
 	return nil
 }
 
+// Invalidate stale send/resend confirmations without disturbing a reserved job.
+// Pending jobs read the current address at dispatch. Cancelled resends may
+// restore a receipt that belongs to the previous address.
+func (t *Tx) changeRecipient(eid, pid int64) error {
+	_, err := t.tx.Exec(`WITH active AS (
+		SELECT id FROM claim_tokens WHERE person_id=$1 AND revoked IS NULL
+	), changed AS (
+		UPDATE mail_schedules SET queue_id=nextval('mail_queue_version')
+		WHERE event_id=$2 AND EXISTS (SELECT FROM active)
+	), completed AS (
+		UPDATE mail_jobs SET id=DEFAULT,previous_recipient=true,next_check=NULL
+		WHERE token_id IN (SELECT id FROM active) AND status NOT IN ('queued','sending')
+	) UPDATE mail_jobs SET previous_recipient=true,next_check=NULL
+		WHERE token_id IN (SELECT id FROM active) AND status IN ('queued','sending')
+		AND previous_status IS DISTINCT FROM 'unsent'`, pid, eid)
+	return err
+}
+
 func (s *Store) MailStatuses(eid int64) (model.MailOverview, error) {
 	result := model.MailOverview{Rows: []model.MailStatus{}}
 	at := now()
 	rows, err := s.db.Query(`WITH queue AS (`+mailProgress+`)
- SELECT queue.*,s.interval_seconds,coalesce(p.id,0),t.id,j.id,coalesce(j.status,'unsent'),j.updated,
+ SELECT queue.*,s.interval_seconds,coalesce(p.id,0),t.id,j.id,
+ CASE WHEN j.previous_recipient AND j.status IN ('accepted','delivered','failed','unknown')
+      THEN 'previous_address' ELSE coalesce(j.status,'unsent') END,j.updated,
  t.id IS NOT NULL AND t.claimed IS NULL AND t.sealed_code IS NOT NULL AND p.student_id<>'' AND e.ends>$2,
- coalesce(j.status='accepted' AND j.message_id IS NOT NULL AND j.sent>$3 AND j.next_check IS DISTINCT FROM 0,false),
+ coalesce(j.status='accepted' AND NOT j.previous_recipient AND j.message_id IS NOT NULL AND j.sent>$3 AND j.next_check IS DISTINCT FROM 0,false),
  coalesce(j.status='accepted' AND j.message_id IS NOT NULL AND j.sent>$3 AND j.next_check IS NOT NULL,false)
  FROM queue CROSS JOIN events e JOIN mail_schedules s ON s.event_id=e.id
  LEFT JOIN participants p ON p.event_id=e.id
@@ -139,7 +159,7 @@ func (t *Tx) QueueMail(eid, version int64, action string, ids, versions []int64)
 		result, err = t.tx.Exec(`UPDATE mail_jobs j SET next_check=0
    FROM participants p JOIN claim_tokens c ON c.person_id=p.id
    WHERE j.token_id=c.id AND p.event_id=$1 AND p.id=ANY($2::bigint[]) AND c.revoked IS NULL
-   AND j.status='accepted' AND j.message_id IS NOT NULL AND j.sent>$3 AND j.next_check IS DISTINCT FROM 0`, eid, ids, at-mailLookback)
+   AND j.status='accepted' AND NOT j.previous_recipient AND j.message_id IS NOT NULL AND j.sent>$3 AND j.next_check IS DISTINCT FROM 0`, eid, ids, at-mailLookback)
 	} else {
 		if at >= end {
 			return model.Invalid("领取已截止")
@@ -225,7 +245,7 @@ func (t *Tx) MailMessage(id int64) (model.Notification, error) {
  JOIN participants p ON p.event_id=e.id JOIN claim_tokens c ON c.person_id=p.id
  JOIN mail_jobs j ON c.id=j.token_id
  WHERE j.id=$1 AND j.status='sending' AND c.revoked IS NULL AND c.claimed IS NULL
- AND c.sealed_code IS NOT NULL AND p.student_id<>'' FOR KEY SHARE OF e FOR UPDATE OF s,c,j`, id).Scan(&eid, &pid, &start, &end, &m.Name, &m.To, &m.Event, &digest, &sealed)
+ AND c.sealed_code IS NOT NULL AND p.student_id<>'' FOR KEY SHARE OF e FOR SHARE OF p FOR UPDATE OF s,c,j`, id).Scan(&eid, &pid, &start, &end, &m.Name, &m.To, &m.Event, &digest, &sealed)
 	if err == sql.ErrNoRows || err == nil && end <= now() {
 		return m, model.InvalidClaim
 	}
@@ -255,7 +275,7 @@ func (t *Tx) FinishMail(id int64, status, messageID string, sent int64) error {
 		next = &check
 	}
 	result, err := t.tx.Exec(`UPDATE mail_jobs SET status=$1,message_id=nullif($2,''),sent=$3,updated=$4,next_check=$5,
- previous_status=NULL,previous_updated=NULL,checks=0
+ previous_status=NULL,previous_updated=NULL,previous_recipient=false,checks=0
  WHERE id=$6 AND status='sending'`, status, messageID, sent, now(), next, id)
 	if err != nil {
 		return err

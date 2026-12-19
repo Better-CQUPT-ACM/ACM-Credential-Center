@@ -11,7 +11,7 @@ const roster = computed(() => props.rows.map(row => ({
   row, delivery: 'id' in row ? props.mail?.rows.get(row.id) : undefined,
 })))
 const selected = defineModel<Set<number>>()
-defineEmits<{ operate: [mode: Operation, person: Participant]; mail: [mode: MailAction, person: Participant] }>()
+defineEmits<{ edit: [person: Participant]; operate: [mode: Operation, person: Participant]; mail: [mode: MailAction, person: Participant] }>()
 </script>
 
 <template>
@@ -52,6 +52,7 @@ defineEmits<{ operate: [mode: Operation, person: Participant]; mail: [mode: Mail
           <template v-else>
             <td data-label="领取时间">{{ row.claimedAt ? dateText(row.claimedAt) : '—' }}</td>
             <td class="row-actions">
+              <button class="ghost" :disabled="busy" :aria-label="'编辑 ' + row.email" @click="$emit('edit', row)">编辑</button>
               <button v-if="eligible(row, 'student-id')" class="ghost" :disabled="busy"
                 :aria-label="'补录学号 ' + row.email" @click="$emit('operate', 'student-id', row)">补录学号</button>
               <template v-for="(label, mode) in operations" :key="mode">

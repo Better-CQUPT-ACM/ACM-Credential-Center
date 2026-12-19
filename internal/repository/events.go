@@ -171,12 +171,16 @@ func (t *Tx) OpenEvent(eid int64) error {
 	return nil
 }
 
+// All roster writes hold the event lock. Check duplicates before writing so
+// normal validation failures do not put the conflicting value in database logs.
+const profileDuplicates = `EXISTS(SELECT 1 FROM participants WHERE event_id=$1 AND lower(email)=lower($2) AND id<>$4),
+  EXISTS(SELECT 1 FROM participants WHERE event_id=$1 AND student_id<>'' AND student_id=$3 AND id<>$4)`
+
 func (t *Tx) Duplicates(eid int64, profile model.Profile, username string) (bool, bool, bool, error) {
 	var email, student, account bool
-	err := t.tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM participants WHERE event_id=$1 AND lower(email)=lower($2)),
-  EXISTS(SELECT 1 FROM participants WHERE event_id=$1 AND student_id<>'' AND student_id=$3),
-  EXISTS(SELECT 1 FROM credentials WHERE event_id=$1 AND account_tag=$4)`,
-		eid, profile.Email, profile.StudentID, t.accountTag(eid, username)).Scan(&email, &student, &account)
+	err := t.tx.QueryRow(`SELECT `+profileDuplicates+`,
+  EXISTS(SELECT 1 FROM credentials WHERE event_id=$1 AND account_tag=$5)`,
+		eid, profile.Email, profile.StudentID, 0, t.accountTag(eid, username)).Scan(&email, &student, &account)
 	return email, student, account, err
 }
 func (t *Tx) FillStudentID(eid, pid int64, studentID string) error {
@@ -194,6 +198,43 @@ func (t *Tx) FillStudentID(eid, pid int64, studentID string) error {
 	}
 	return t.Audit("补录学号", fmt.Sprintf("赛事 #%d · 选手 #%d", eid, pid))
 }
+
+func (t *Tx) EditParticipant(eid, pid int64, changes model.ProfileChanges) error {
+	if _, err := t.lockEvent(eid); err != nil {
+		return err
+	}
+	var emailTaken, studentTaken, emailChanged bool
+	err := t.tx.QueryRow(`SELECT `+profileDuplicates+`,coalesce(lower(email)<>lower($2),false)
+		FROM participants WHERE event_id=$1 AND id=$4`, eid, changes.Email, changes.StudentID, pid).
+		Scan(&emailTaken, &studentTaken, &emailChanged)
+	if err == sql.ErrNoRows {
+		return model.Invalid("所选记录不属于本场赛事")
+	}
+	if err != nil {
+		return err
+	}
+	if emailTaken {
+		return model.Invalid("邮箱重复")
+	}
+	if studentTaken {
+		return model.Invalid("学号重复")
+	}
+	_, err = t.tx.Exec(`UPDATE participants SET
+		name=coalesce($3,name),student_id=coalesce($4,student_id),email=coalesce($5,email),
+		category=coalesce($6,category),college=coalesce($7,college),exam_room=coalesce($8,exam_room)
+		WHERE event_id=$1 AND id=$2`, eid, pid, changes.Name, changes.StudentID, changes.Email,
+		changes.Category, changes.College, changes.ExamRoom)
+	if err != nil {
+		return err
+	}
+	if emailChanged {
+		if err := t.changeRecipient(eid, pid); err != nil {
+			return err
+		}
+	}
+	return t.Audit("修改选手信息", fmt.Sprintf("赛事 #%d · 选手 #%d", eid, pid))
+}
+
 func (t *Tx) accountTag(eid int64, username string) []byte {
 	return secure.MAC(t.store.tagKey, fmt.Sprintf("%d/%s", eid, username))
 }

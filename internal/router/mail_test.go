@@ -189,6 +189,45 @@ func TestMailDelivery(t *testing.T) {
 	}
 }
 
+func TestEditParticipantMailRecipient(t *testing.T) {
+	f := setupEvent(t)
+	provider := &mailRecorder{sent: make(chan model.Notification, 2)}
+	app := service.New(f.store, f.operator).WithMailer(provider)
+	f.h = New(f.cfg, app)
+	status(t, f.admin("events/1/participants", strings.NewReader(single), ""), 204)
+	code := f.codes(t, "issue", "1")[0][1]
+	edit := func(email string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"id":1,"name":"更正姓名","email":%q}`, email)
+		status(t, f.admin("events/1/participants/edit", strings.NewReader(body), ""), 204)
+	}
+	const send = `{"ids":[1],"tokenIds":[1]}`
+	edit("first@example.org")
+	status(t, f.mailAction("send", send), 400)
+	status(t, f.mailAction("send", fmt.Sprintf(`{"ids":[1],"tokenIds":[1],"queueId":%d}`, f.progress(t).ID)), 202)
+	edit("second@example.org")
+	f.runMail(t, app)
+	first := f.waitMail(t, 1, "accepted")
+	if msg := <-provider.sent; msg.Name != "更正姓名" || msg.To != "second@example.org" || msg.Code != code {
+		t.Fatal("queued notice used stale participant data")
+	}
+	edit("third@example.org")
+	changed := f.mail(t)[0]
+	if changed.Status != "previous_address" || changed.CanRefresh || *changed.JobID == *first.JobID || len(provider.sent) != 0 {
+		t.Fatal("previous delivery applied to new address")
+	}
+	status(t, f.mailAction("refresh", `{"ids":[1]}`), 400)
+	resend := func(id int64) *httptest.ResponseRecorder {
+		return f.mailAction("resend", fmt.Sprintf(`{"ids":[1],"jobIds":[%d],"confirmResend":true}`, id))
+	}
+	status(t, resend(*first.JobID), 400)
+	status(t, resend(*changed.JobID), 202)
+	f.waitMail(t, 1, "accepted")
+	if msg := <-provider.sent; msg.To != "third@example.org" || msg.Code != code {
+		t.Fatal("resend ignored the new email or changed the code")
+	}
+}
+
 func TestMailInterval(t *testing.T) {
 	f := setupEvent(t)
 	// The organizer can configure the queue before SES credentials are set.

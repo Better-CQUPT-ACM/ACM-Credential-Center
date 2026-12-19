@@ -39,7 +39,7 @@ const selectAll = computed({
   get: () => !!visible.value.length && chosen.value.length === visible.value.length,
   set: checked => { selected.value = selectMatching(visible.value, checked) },
 })
-const enrollment = ref<'file' | 'single'>()
+const enrollment = shallowRef<{ mode: 'file' | 'single'; person?: Participant }>()
 const action = shallowRef<{ mode: Operation; people: Participant[] }>()
 const busy = ref(false)
 const error = ref('')
@@ -251,8 +251,8 @@ function exportUnclaimed() {
         </div>
         <div v-if="tab === 'roster'" class="row">
           <button :disabled="busy || !remaining" @click="exportUnclaimed"><Download />导出未领取邮箱（{{ remaining }} 人）</button>
-          <button :disabled="busy" @click="enrollment = 'single'"><UserPlus />添加选手</button>
-          <button class="primary" :disabled="busy" @click="enrollment = 'file'"><FileUp />批量导入</button>
+          <button :disabled="busy" @click="enrollment = { mode: 'single' }"><UserPlus />添加选手</button>
+          <button class="primary" :disabled="busy" @click="enrollment = { mode: 'file' }"><FileUp />批量导入</button>
         </div>
         <div v-else-if="mail?.enabled" class="row">
           <button v-for="(label, mode) in mailActions" :key="mode" :class="{ primary: mode === 'send' }"
@@ -285,10 +285,10 @@ function exportUnclaimed() {
       </div>
     </div>
     <RosterTable v-if="visible.length" v-model="selected" :rows="visible" :busy="busy"
-      :mail="mail" @operate="operate" @mail="prepareMail" />
+      :mail="mail" @edit="enrollment = { mode: 'single', person: $event }" @operate="operate" @mail="prepareMail" />
     <p v-else class="empty">{{ busy ? '正在更新…' : rows.length ? '没有符合条件的选手' : '暂无选手' }}</p>
   </section>
-  <Enrollment v-if="enrollment" :mode="enrollment" :contest="contest" :api="api"
+  <Enrollment v-if="enrollment" v-bind="enrollment" :contest="contest" :api="api"
     @close="enrollment = undefined" @complete="filters = emptyFilters(); load($event)" />
   <RosterAction v-if="action" v-bind="action" :contest="contest" :api="api"
     @close="action = undefined" @complete="load" />

@@ -61,7 +61,8 @@ CREATE INDEX IF NOT EXISTS mail_check ON mail_jobs(next_check,id) WHERE status='
 -- Preserve the previous delivery and its receipt while a resend is still queued.
 -- NULL on pre-upgrade queued work means its original status is unknown.
 ALTER TABLE mail_jobs ADD COLUMN IF NOT EXISTS previous_status TEXT,
-                      ADD COLUMN IF NOT EXISTS previous_updated BIGINT;
+                      ADD COLUMN IF NOT EXISTS previous_updated BIGINT,
+                      ADD COLUMN IF NOT EXISTS previous_recipient BOOLEAN NOT NULL DEFAULT FALSE;
 -- A separate schedule works on existing installations without altering events.
 CREATE TABLE IF NOT EXISTS mail_schedules (
     event_id BIGINT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,

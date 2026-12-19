@@ -4,7 +4,7 @@ import { adminSession, auditPath, claimCredentials, deleteAudit, loginError, ren
 import { canMail, mailCounts, mailPollDelay, mailProgressPath, mailRequest, mailState, mailStatuses, mailSubmission,
   processedPercent, queueRequest, retainMailSelection, saveInterval, validInterval } from '../src/mail.ts'
 import { contestChanges, contestDraft, eligible, emptyFilters, filterOptions, filterRoster, importFields, parseCodes, participant, profile,
-  profileColumns, requiredField, selectMatching, statuses, summary, templateCsv, unclaimedCsv, windowStatus } from '../src/roster.ts'
+  profileChanges, profileColumns, requiredField, selectMatching, statuses, summary, templateCsv, unclaimedCsv, windowStatus } from '../src/roster.ts'
 
 const people = Object.keys(statuses).map((status, id) => ({ id, status, email: status + '@example.com', claimedAt: null }))
 
@@ -173,7 +173,7 @@ test('领取限流和服务器错误仅显示固定提示', async t => {
 
 test('八列 CSV 模板只含表头并保留 UTF-8 BOM，后三列可省略', () => {
   assert.equal(templateCsv, '\uFEFF姓名,学号,邮箱,账户,密码,类别,学院,考场号\r\n')
-  assert.deepEqual(Object.keys(importFields).filter(requiredField), ['name', 'studentId', 'email', 'username', 'password'])
+  assert.deepEqual(Object.keys(importFields).filter(key => requiredField(key)), ['name', 'studentId', 'email', 'username', 'password'])
 })
 
 test('管理员上传只提交原文件与预览开关，保留浏览器生成的 multipart 边界', async t => {
@@ -195,6 +195,17 @@ const full = {
   name: '示例选手', studentId: '00123', email: 'sample@example.com',
   category: '校内', college: '示例学院', examRoom: '008',
 }
+
+test('编辑只提交变更的报名字段，支持清空选填项并保留学号和考场号前导零', () => {
+  const legacy = profile({ email: full.email })
+  assert.deepEqual(Object.keys(profileColumns).filter(key => requiredField(key, legacy)), ['email'])
+  assert.deepEqual(profileChanges({ ...legacy, examRoom: '007' }, legacy), { examRoom: '007' })
+  assert.deepEqual(profileChanges({ ...full, name: ' 示例选手 ' }, full), {})
+  const edited = { ...full, name: ' 选手乙 ', studentId: '00012', examRoom: '003', college: '  ',
+    id: 3, username: 'hidden', password: 'hidden', status: 'claimed' }
+  assert.deepEqual(profileChanges(edited, full), { name: '选手乙', studentId: '00012', examRoom: '003', college: '' })
+  assert.deepEqual(profileChanges({ ...full, studentId: ' 00123' }, full), { studentId: ' 00123' })
+})
 
 test('名单与预览只呈现六项资料，额外字段不可搜索或随名单导出', () => {
   const source = { ...full, username: 'hidden-account', password: 'hidden-value', id: 7, status: 'pending', claimedAt: null }
@@ -484,7 +495,7 @@ test('已受理和已送达分开筛选，只有可补发状态且有任务编�
   const first = state.rows.get(12)
   for (const status of Object.keys(mailStatuses)) {
     first.status = status
-    assert.equal(canMail(state, recipients[0], 'resend'), ['accepted', 'delivered', 'failed', 'unknown'].includes(status))
+    assert.equal(canMail(state, recipients[0], 'resend'), ['accepted', 'delivered', 'failed', 'unknown', 'previous_address'].includes(status))
   }
   Object.assign(first, { status: 'unknown', jobId: null })
   assert.equal(canMail(state, recipients[0], 'resend'), false)
