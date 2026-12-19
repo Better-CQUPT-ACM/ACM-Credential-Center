@@ -1,0 +1,48 @@
+name: acm-local
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: acm
+      POSTGRES_USER: acm
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+    secrets: [pg_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "acm", "-d", "acm"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  acm:
+    depends_on:
+      db:
+        condition: service_healthy
+    build:
+      context: .
+      args:
+        GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      ACM_ORIGIN: http://localhost:8080
+      ACM_LOCAL_DOCKER: "1"
+      ACM_ENV_FILE: /run/secrets/acm_env
+      ACM_DATABASE_URL: postgres://acm@db:5432/acm?sslmode=disable
+      ACM_DATABASE_PASSWORD_FILE: /run/secrets/pg_password
+    secrets: [acm_env, pg_password]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,nodev
+    volumes:
+      - keys:/app/keys
+volumes:
+  pgdata:
+  keys:
+secrets:
+  pg_password:
+    file: ./local-postgres.key
+  acm_env:
+    file: ./.env

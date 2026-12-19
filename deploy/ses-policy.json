@@ -1,0 +1,13 @@
+{
+  "version": "2.0",
+  "statement": [
+    {
+      "effect": "allow",
+      "action": [
+        "ses:SendEmail",
+        "ses:GetSendEmailStatus"
+      ],
+      "resource": "*"
+    }
+  ]
+}

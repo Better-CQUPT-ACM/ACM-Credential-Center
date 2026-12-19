@@ -1,0 +1,4 @@
+# 将站点名改为 ACM_ORIGIN 对应的域名，合并到已有 Caddyfile。
+claim.example.com {
+	reverse_proxy 127.0.0.1:8081
+}

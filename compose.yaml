@@ -1,0 +1,26 @@
+name: acm
+services:
+  acm:
+    build:
+      context: .
+      args:
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+    restart: unless-stopped
+    environment:
+      ACM_ORIGIN: ${ACM_ORIGIN:?请指定外部 HTTPS 站点地址}
+      ACM_PROXY_IP: 127.0.0.1
+      ACM_ENV_FILE: /run/secrets/acm_env
+    secrets: [acm_env]
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,nodev
+    volumes:
+      - keys:/app/keys
+volumes:
+  keys:
+secrets:
+  acm_env:
+    file: ./.env

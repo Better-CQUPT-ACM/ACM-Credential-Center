@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="x-apple-disable-message-reformatting">
+  <meta name="format-detection" content="telephone=no,date=no,address=no">
+  <title>比赛账号领取通知</title>
+  <style>
+    @media only screen and (min-width: 600px) {
+      .code { max-width: none !important; }
+      .date { font-size: 17px !important; }
+    }
+    @media only screen and (max-width: 599px) {
+      .outer { padding: 0 !important; }
+      .letter { padding: 20px 6% 24px !important; }
+      .event { font-size: 23px !important; line-height: 32px !important; }
+      .instructions { font-size: 16px !important; }
+    }
+    @media only screen and (max-width: 360px) {
+      .letter { padding-left: 4% !important; padding-right: 4% !important; }
+      .date { font-size: 14px !important; }
+    }
+  </style>
+</head>
+<body style="margin:0;padding:0;background-color:#eef3ee;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">请在领取时间内，使用报名学号和本邮件中的一次性兑换码领取比赛账号。账号和密码仅显示一次，请及时保存。</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#eef3ee" style="width:100%;table-layout:fixed;border-collapse:collapse;">
+    <tr>
+      <td align="center" class="outer" style="padding:30px 0;">
+        <!--[if mso]><table role="presentation" width="608" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#fffef8" style="width:100%;max-width:608px;table-layout:fixed;border-spacing:0;box-shadow:0 4px 22px #143e3212;font-family:Arial,'PingFang SC','Microsoft YaHei',sans-serif;color:#193e34;text-align:left;">
+          <tr>
+            <td aria-hidden="true" height="7" bgcolor="#115747" style="height:7px;font-size:1px;line-height:7px;background-image:repeating-linear-gradient(115deg,#115747 0 16px,#fffef8 16px 23px,#d5a656 23px 39px,#fffef8 39px 46px);">&nbsp;</td>
+          </tr>
+          <tr>
+            <td class="letter" style="padding:26px 6% 30px;border-bottom:4px solid #115747;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">
+                <tr>
+                  <td style="color:#0a503e;font-size:20px;line-height:27px;letter-spacing:1px;font-weight:700;">
+                    CQUPT ACM
+                    <div style="padding-top:4px;font-size:14px;font-weight:600;line-height:22px;color:#93601b;">比赛账号领取通知</div>
+                  </td>
+                  <td width="112" align="right">
+                    <img src="https://claim.example.com/assets/club-CO88Is4N.png" alt="" width="112" style="display:block;height:auto;border:0;border-radius:50%;clip-path:ellipse(38% 49% at 51% 50%);">
+                  </td>
+                </tr>
+              </table>
+              <h1 class="event" style="margin:18px 0 14px;padding-top:20px;border-top:1px dashed #d9c599;font-size:27px;line-height:38px;font-weight:700;color:#0c4638;overflow-wrap:anywhere;word-wrap:break-word;text-wrap:balance;">{{event_name}}</h1>
+              <p class="greeting" style="margin:0 0 4px;font-size:16px;line-height:26px;font-weight:700;overflow-wrap:anywhere;word-wrap:break-word;">{{name}}<span style="white-space:nowrap;">同学，你好！</span></p>
+              <p class="instructions" style="margin:0 0 16px;font-size:15px;line-height:26px;">请<strong style="color:#075c46;white-space:nowrap;">在规定时间内</strong>使用<strong style="color:#075c46;white-space:nowrap;">报名学号</strong>和下方的<strong style="color:#075c46;white-space:nowrap;">一次性兑换码</strong><span style="display:inline-block;">换取本次比赛的账户密码。</span></p>
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;font-size:14px;line-height:24px;">
+                <tr>
+                  <td rowspan="2" width="27%" style="border-right:1px solid #dfd9c5;color:#184c3f;font-weight:700;">领取时间<br><span style="font-size:13px;font-weight:400;color:#526b61;">北京时间</span></td>
+                  <td align="center" style="color:#526b61;">开始</td>
+                  <td class="date" align="right" style="width:1%;white-space:nowrap;font:600 15px/25px Consolas,Menlo,monospace;">{{start_time}}</td>
+                </tr>
+                <tr>
+                  <td align="center" style="color:#526b61;">截止</td>
+                  <td class="date" align="right" style="width:1%;white-space:nowrap;font:600 15px/25px Consolas,Menlo,monospace;">{{end_time}}</td>
+                </tr>
+              </table>
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;table-layout:fixed;border-spacing:0;">
+                <tr>
+                  <td style="padding:19px 0 14px;">
+                    <div style="background-color:#eaf4eb;border:1px solid #cadfce;border-radius:7px;text-align:center;padding:15px 10px 17px;">
+                      <p style="margin:0 0 6px;font-size:14px;line-height:22px;font-weight:700;color:#31614f;letter-spacing:1px;">一次性兑换码</p>
+                      <div dir="ltr" class="code" style="max-width:22.5ch;margin:0 auto;color:#064735;font:700 19px/27px Consolas,Menlo,'Courier New',monospace;word-break:break-all;overflow-wrap:anywhere;word-wrap:break-word;-webkit-user-select:all;user-select:all;">{{code}}</div>
+                    </div>
+                  </td>
+                </tr>
+                <tr>
+                  <td align="center" bgcolor="#075b45" style="border-radius:7px;mso-padding-alt:14px 10px;">
+                    <a href="https://claim.example.com/" target="_blank" style="display:block;padding:14px 10px;font-size:17px;font-weight:700;line-height:24px;letter-spacing:1px;color:#ffffff;text-decoration:none;">前往领取比赛账号&nbsp;&nbsp;→</a>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin:12px 0 0;text-align:center;font-size:14px;line-height:23px;color:#38564c;">账号和密码<strong style="color:#915719;">仅显示一次</strong>，请在离开前保存。</p>
+              <p style="margin:20px 0 0;border-top:1px dashed #d9c599;padding-top:16px;font-size:13px;line-height:23px;color:#526b61;">
+                如果上方按钮无法使用，<span style="display:inline-block;">你也可以复制下方网址，在浏览器中打开。</span><br>
+                <a href="https://claim.example.com/" target="_blank" style="color:#11604c;text-decoration:underline;display:inline-block;margin:2px 0 8px;font-size:14px;">https://claim.example.com/</a><br>
+                请勿转发邮件或泄露兑换码。<span style="display:inline-block;">如有疑问，请联系组委会。</span>
+              </p>
+              <p style="margin:19px 0 0;font:17px/27px KaiTi,STKaiti,'Kaiti SC',serif;color:#264e3f;letter-spacing:1px;">愿你一发 <b style="font:italic 900 18px Arial,sans-serif;color:#077249;border-bottom:3px solid #edcd80;">AC</b>，满载而归！</p>
+              <p style="margin:5px 0 0;font-size:14px;line-height:22px;font-weight:700;color:#154c3c;">重庆邮电大学 ACM 协会</p>
+            </td>
+          </tr>
+        </table>
+        <!--[if mso]></td></tr></table><![endif]-->
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

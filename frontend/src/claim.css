@@ -1,0 +1,352 @@
+.post-office {
+  --ink: light-dark(#134e40, #d6eddf);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100svh;
+  padding: 76px 16px 36px;
+  overflow: clip;
+  color: var(--ink);
+  background:
+    radial-gradient(ellipse at 50% 34%, light-dark(#fffdef, #204c3d), transparent 68%),
+    light-dark(#f1f6ef, #092b25);
+}
+.letterhead, .brand, .save-check, .save-check label, .safety, .afterword summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.letterhead {
+  position: absolute;
+  inset: 24px clamp(18px, 3.2vw, 60px) auto;
+  justify-content: space-between;
+  z-index: 4;
+}
+.brand { font-weight: 750; font-size: 19px; letter-spacing: .035em; gap: 11px; white-space: nowrap }
+.brand svg { width: 58px; height: 58px }
+.letterhead :deep(.icon-btn) {
+  border-radius: 50%;
+  background: light-dark(#ffffff8c, #ffffff0c);
+  border-color: light-dark(#1b5b462e, #ffffff40);
+}
+.letterhead :deep(.icon-btn:hover) { border-color: currentColor }
+.delivery { position: relative; width: min(540px, 100%) }
+.flight, .balloon {
+  position: absolute;
+  height: auto;
+  pointer-events: none;
+  stroke-width: 1;
+}
+.flight { width: 64%; right: 105%; top: 13%; color: #70a08b }
+.balloon { width: 30%; left: 103%; top: 6% }
+.envelope { position: relative; isolation: isolate; padding-bottom: 9% }
+.paper {
+  --subtle: #0a7554;
+  --muted: #e8f2eb;
+  color-scheme: light;
+  position: relative;
+  z-index: 1;
+  width: 91%;
+  margin: auto;
+  padding: 7% 8% 23%;
+  border-radius: 9px;
+  color: #163e34;
+  background: linear-gradient(170deg, #fffef9 30%, #fcf9ee 85%, #eee6d3);
+  box-shadow: 0 1px 3px #79562329, 0 12px 40px #103c3021;
+}
+.paper::before {
+  content: "";
+  position: absolute;
+  inset: 10px;
+  border: 1px solid #dbc89a;
+  border-radius: 4px;
+  pointer-events: none;
+}
+.paper-heading { position: relative; margin-bottom: 21px; padding-bottom: 21px; border-bottom: 1px dashed #cebf96 }
+.opened .paper-heading { padding-right: 31%; min-height: 103px; margin-bottom: 16px }
+.opened h1 { font-size: clamp(19px, 4.8vw, 25px); letter-spacing: .01em; overflow-wrap: anywhere; text-wrap: balance }
+.kicker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #97651d;
+  font-size: 12px;
+  letter-spacing: .2em;
+  font-weight: 700;
+}
+.kicker::before { content: ""; width: 26px; height: 2px; background: #ca9942 }
+h1 {
+  font-size: clamp(24px, 6.2vw, 33px);
+  font-weight: 700;
+  color: #0d493a;
+  letter-spacing: .045em;
+  margin-top: 8px;
+  outline: none;
+}
+.wish {
+  font: 17px/1.55 KaiTi, STKaiti, "Kaiti SC", serif;
+  letter-spacing: .05em;
+  color: #455e50;
+}
+.wish b {
+  color: #068250;
+  font: italic 800 1em 'Geist Variable', sans-serif;
+  background: linear-gradient(transparent 78%, #f4d990 0);
+}
+.stamp {
+  position: absolute;
+  width: 35%;
+  height: auto;
+  right: -12px;
+  top: -11px;
+  stroke-width: 1;
+  color: #254e43;
+}
+.accepted {
+  position: absolute;
+  right: 1%;
+  top: 8%;
+  padding: 6px 9px;
+  text-align: center;
+  color: #008054;
+  border: 3px double;
+  outline: 2px solid;
+  outline-offset: 2px;
+  border-radius: 7px;
+  text-transform: uppercase;
+  font: 800 12px/1.25 'Geist Variable', sans-serif;
+  letter-spacing: .09em;
+  transform: rotate(-10deg);
+}
+.accepted b { display: block; font: italic 900 3.6em/.98 'Geist Variable', sans-serif; letter-spacing: -.04em }
+.letter-body { display: grid; grid-template-columns: minmax(0,1fr); gap: 18px }
+.field { font-weight: 600; font-size: 15px }
+.control { position: relative; display: flex; align-items: center }
+.control > svg { position: absolute; left: 14px; width: 19px; height: 19px; color: #739284; pointer-events: none }
+.control input, .secret { min-height: 48px; border: 1px solid #d6dacf; border-radius: 9px }
+.control input { padding-left: 43px; font-size: 16px; background: #fffefa }
+.control input::placeholder { color: #828d84; font-size: 14px }
+.control input:focus { border-color: var(--subtle) }
+#code { padding-right: 82px }
+.ghost { padding-inline: 8px; font-size: 14px; color: #086249 }
+.control .ghost { position: absolute; right: 6px }
+.primary {
+  min-height: 42px;
+  padding-inline: 18px;
+  font-weight: 600;
+  letter-spacing: .06em;
+  background: linear-gradient(#0b654d, #05513e);
+  color: #fffef6;
+  box-shadow: 0 3px 7px #003d2724;
+}
+.primary:hover:enabled { background: #087455; box-shadow: 0 4px 12px #003d2738 }
+.salutation { font-size: 17px; font-weight: 600; margin-bottom: 14px }
+.pass { background: #eef5ed; border-block: 1px solid #d4e2d6; padding-inline: 14px; border-radius: 5px }
+.pass-row, .pass-field { display: flex; align-items: center }
+.pass-row {
+  column-gap: 14px;
+  padding-block: 6px;
+  min-height: 52px;
+  overflow-wrap: anywhere;
+}
+.pass > * + * { border-top: 1px dashed #c2d7c9 }
+.pass-field { flex: 1; min-width: 0; flex-wrap: wrap; column-gap: inherit }
+.pass-label { flex: 0 0 4em }
+.pass-label, .char-guide { color: #516c5d }
+.pass-row code, .char-guide b {
+  font: 600 21px/1.45 'Atkinson Hyperlegible Next Variable', Consolas, Menlo, monospace;
+  font-variant-ligatures: none;
+  font-variant-numeric: slashed-zero;
+}
+.pass-row code { white-space: pre-wrap; user-select: all; letter-spacing: .025em }
+.pass-row .username { font-size: 17px }
+.pass-row .password { letter-spacing: .06em }
+.pass-row b { font: 600 16px/1.45 Consolas, Menlo, monospace }
+.char-guide { display: flex; padding-block: 9px; font-size: 12px; user-select: none }
+.char-guide span { flex: 1; display: flex; align-items: center; justify-content: center; gap: 7px }
+.char-guide span + span { border-left: 1px solid #c7dcd0 }
+.char-guide b { color: #164b3d; line-height: 1.12 }
+.masked { letter-spacing: .12em; user-select: none }
+.actions { display: flex; margin-right: -7px }
+.actions .copy { min-width: 76px }
+.actions .ghost:hover { background: #dae9de }
+.result .error { margin-top: 10px }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.signature { text-align: center; margin-top: 18px }
+.signature .wish { color: #164e3e; font-size: 19px }
+.signature p:last-child {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  margin-top: 5px;
+  color: #876321;
+  font-size: 13px;
+  letter-spacing: .08em;
+}
+.signature p:last-child::before, .signature p:last-child::after {
+  content: "";
+  width: 12%;
+  height: 1px;
+  background: #cfad6b;
+}
+.circuit {
+  position: absolute;
+  z-index: 1;
+  width: 59%;
+  height: auto;
+  left: 20.5%;
+  bottom: 0;
+  margin-bottom: 14%;
+  color: #bf9b51;
+  opacity: .4;
+  pointer-events: none;
+}
+.save-check {
+  width: fit-content;
+  max-width: 100%;
+  margin: auto;
+  padding: 6px 7px 6px 15px;
+  justify-content: center;
+  gap: 16px;
+  border-radius: 12px;
+  flex-wrap: wrap;
+  background: light-dark(#fffff7ed, #0a342eee);
+  border: 1px solid light-dark(#bed1c7, #507768);
+}
+.save-check label { cursor: pointer }
+.safety { justify-content: center; margin-top: 15px; gap: 5px; font-size: 13px; color: #597064 }
+#claim-form + .safety { margin-block: 21px 48px }
+.seal-target {
+  position: absolute;
+  z-index: 3;
+  width: 17.1%;
+  aspect-ratio: 1;
+  bottom: 0;
+  /* 封蜡在 560 × 224 的信封中以 (280, 137) 为圆心，偏移随信封宽度缩放。 */
+  margin-bottom: 6.99%;
+  left: 41.45%;
+  padding: 0;
+  min-height: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #155440;
+  touch-action: manipulation;
+}
+#seal-hint {
+  position: absolute;
+  bottom: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 0 4px 9px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: .12em;
+}
+#seal-hint svg { width: 20px; height: 20px; stroke-width: 2.4; color: #ae7729 }
+.seal-target:disabled { opacity: 1; cursor: wait }
+.seal-target:focus-visible { outline: 3px solid #fff7ca; outline-offset: 4px }
+.seal-target:hover:enabled, .seal-target:focus-visible {
+  background: #fff7bf19;
+  box-shadow: 0 0 0 4px #efc66d3b, 0 0 22px #ffe19d99;
+}
+.seal-target:active:enabled { background: #88540c22 }
+.afterword { margin-top: 18px; text-align: center; font-size: 13px }
+.afterword summary { justify-content: center; width: fit-content; margin: auto; min-height: 32px; gap: 5px }
+.afterword [open] svg:last-child { transform: rotate(180deg) }
+.afterword p { padding: 6px 10px; background: light-dark(#f1f6efed, #092b25ed); border-radius: 8px; width: fit-content; margin: auto }
+
+@media (prefers-reduced-motion: no-preference) {
+  #seal-hint svg:not(.judging) { animation: point 1.4s ease-in-out 3 }
+  #seal-hint .judging { animation: spin .9s linear infinite }
+  @keyframes spin { to { transform: rotate(360deg) } }
+  @keyframes point { 50% { transform: translateY(4px) } }
+  .opened .paper { animation: lift 1.25s ease-in-out }
+  .opened .result { animation: reveal .48s .23s backwards }
+  .opened .accepted { animation: imprint .38s .76s backwards }
+  .opened .balloon { animation: cheer 1.5s cubic-bezier(.2,.6,.25,1) forwards }
+  @keyframes lift {
+    20% { transform: translateY(5%) }
+    59% { transform: translateY(-4%) }
+  }
+  @keyframes reveal {
+    from { opacity: 0; transform: translateY(16px) }
+  }
+  @keyframes imprint {
+    from { opacity: 0; transform: scale(1.8) rotate(-18deg) }
+    65% { opacity: 1; transform: scale(.93) rotate(-10deg) }
+  }
+  @keyframes cheer {
+    0% { opacity: 0; transform: translateY(65%) rotate(-12deg) }
+    28% { opacity: 1 }
+    72% { transform: translateY(-17%) rotate(4deg) }
+    to { transform: translateY(-13%) }
+  }
+}
+@media (max-width: 960px) {
+  .balloon { width: 24%; left: 98% }
+  .flight { right: 100%; width: 46% }
+}
+@media (max-width: 790px) {
+  .flight, .balloon { display: none }
+}
+@media (min-width: 980px) and (max-height: 810px) {
+  .post-office { padding-block: 15px }
+}
+@media (max-width: 560px), (max-height: 730px) {
+  .letterhead { top: 12px }
+  .brand { font-size: 16px; gap: 8px }
+  .brand svg { width: 43px; height: 43px }
+  .paper-heading { padding-bottom: 15px; margin-bottom: 16px }
+  .letter-body { gap: 14px }
+  .afterword { margin-top: 12px }
+}
+@media (min-width: 980px) and (max-height: 730px) {
+  .opened .paper { padding-top: 5% }
+  .opened .paper-heading { margin-bottom: 11px }
+  .salutation { margin-bottom: 9px }
+  .signature { margin-top: 12px }
+}
+@media (max-width: 979px) {
+  .post-office { padding-block: 68px 16px }
+}
+@media (max-width: 790px) and (min-height: 800px) {
+  .post-office { padding-block: 124px 32px }
+  .flight { display: block; width: 150px; right: 48%; top: -65px }
+  .balloon { display: block; width: 56px; left: 72%; top: -64px }
+}
+@media (max-width: 560px) {
+  .post-office { padding-inline: 10px }
+  .paper { width: 94%; padding: 8% 7% 26% }
+  .paper::before { inset: 7px }
+  .stamp { top: -8px; right: -10px; width: 33% }
+  .opened .paper-heading { min-height: 86px; padding-right: 33%; margin-bottom: 12px }
+  .accepted { font-size: clamp(8px, 2.4vw, 11px); right: 0; padding: 4px 6px }
+  .salutation { font-size: 16px; margin-bottom: 10px }
+  .pass { padding-inline: 10px }
+  .pass-row { column-gap: 10px; font-size: 13px }
+  .pass-row b { font-size: 15px }
+  .actions .copy { min-width: 0 }
+  .actions .copy span { display: none }
+  .signature { margin-top: 14px }
+  .signature .wish { font-size: 17px }
+  .kicker { font-size: 10px; gap: 6px }
+  .kicker::before { width: 18px }
+  .wish { font-size: 15px }
+  .safety { font-size: 12px; margin-top: 12px }
+  .save-check { font-size: 13px; gap: 9px; padding-left: 10px }
+  .save-check .primary { padding-inline: 10px }
+}
+@media (max-width: 370px) {
+  .brand { font-size: 14px; gap: 5px }
+  h1 { font-size: 21px }
+  .stamp { width: 30% }
+  .wish { font-size: 14px }
+  .paper { padding-bottom: 29% }
+  .save-check .primary { padding-inline: 7px; font-size: 13px }
+}

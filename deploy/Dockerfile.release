@@ -1,0 +1,7 @@
+FROM alpine:3.23
+WORKDIR /app
+RUN mkdir -m 700 /app/keys && chown 10001:10001 /app/keys
+COPY --chown=10001:10001 --chmod=0555 acm /app/acm
+USER 10001:10001
+ENV ACM_KEY_FILE=/app/keys/master.key
+ENTRYPOINT ["/app/acm"]

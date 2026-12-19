@@ -1,0 +1,253 @@
+package router
+
+import (
+	"acm/internal/secure"
+	"archive/zip"
+	"bytes"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type fixture struct {
+	*testApp
+	h             http.Handler
+	session, csrf string
+}
+
+func setupEvent(t *testing.T) *fixture {
+	t.Helper()
+	a := newTestApp(t)
+	f := &fixture{a, a.routes(), secure.Token(), secure.Token()}
+	_, err := a.db.Exec("INSERT INTO sessions VALUES($1,$2,$3,$4)", a.operator.SessionID(f.session), f.csrf, time.Now().UnixMilli(), time.Now().UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	status(t, f.admin("events", strings.NewReader(`{"name":"春季赛","startsAt":"2020-01-01T00:00:00Z","endsAt":"2080-01-01T00:00:00Z"}`), ""), 200)
+	return f
+}
+
+func (f *fixture) admin(path string, body io.Reader, media string) *httptest.ResponseRecorder {
+	r := req("POST", "admin/"+path, body)
+	if media != "" {
+		r.Header.Set("Content-Type", media)
+	}
+	r.AddCookie(&http.Cookie{Name: "session", Value: f.session})
+	r.Header.Set("X-CSRF-Token", f.csrf)
+	return perform(f.h, r)
+}
+
+func (f *fixture) upload(t *testing.T, name string, data []byte, preview string) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	m := multipart.NewWriter(&body)
+	part, err := m.CreateFormFile("file", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part.Write(data)
+	m.WriteField("preview", preview)
+	m.Close()
+	return f.admin("events/1/import", &body, m.FormDataContentType())
+}
+
+const sheetCSV = "姓名,学号,邮箱,账户,密码\n甲,00032,a@example.org,00123, A1b \n乙,00033,b@example.org,00987,BBb2\n"
+
+func (f *fixture) codes(t *testing.T, op, ids string) [][]string {
+	t.Helper()
+	w := f.admin("events/1/"+op, strings.NewReader(`{"ids":[`+ids+`]}`), "")
+	return exportedCodes(t, w)
+}
+
+func exportedCodes(t *testing.T, w *httptest.ResponseRecorder) [][]string {
+	t.Helper()
+	status(t, w, 200)
+	rows, err := csv.NewReader(w.Body).ReadAll()
+	if err != nil || len(rows) < 2 || strings.Join(rows[0], ",") != "email,code" {
+		t.Fatal("unexpected export")
+	}
+	return rows[1:]
+}
+func (f *fixture) redeem(studentID, code string) *httptest.ResponseRecorder {
+	return perform(f.h, req("POST", "claim", strings.NewReader(fmt.Sprintf(`{"studentId":%q,"code":%q}`, studentID, code))))
+}
+
+func checkClaim(t *testing.T, w *httptest.ResponseRecorder, username, password, name, event, room string) {
+	t.Helper()
+	status(t, w, 200)
+	want := map[string]string{"username": username, "password": password, "name": name, "eventName": event, "room": room}
+	var got map[string]string
+	if json.Unmarshal(w.Body.Bytes(), &got) != nil || !maps.Equal(got, want) || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("incorrect, excessive or cacheable claim data")
+	}
+}
+
+func TestAtomicClaim(t *testing.T) {
+	f := setupEvent(t)
+	data := []byte(sheetCSV)
+	status(t, f.upload(t, "input.csv", data, "true"), 200)
+	status(t, f.upload(t, "input.csv", data, "false"), 200)
+	status(t, f.upload(t, "input.csv", data, "false"), 400)
+	rows := f.codes(t, "issue", "1,2")
+	if rows[0][1] == rows[1][1] || rows[0][0] != "a@example.org" {
+		t.Fatal("duplicate or misplaced code")
+	}
+	status(t, f.admin("events/1/reissue", strings.NewReader(`{"ids":[1,999]}`), ""), 400)
+	results := make(chan *httptest.ResponseRecorder, 20)
+	for range 20 {
+		go func() { results <- f.redeem("00032", rows[0][1]) }()
+	}
+	count := 0
+	for range 20 {
+		w := <-results
+		if w.Code == 200 {
+			count++
+			checkClaim(t, w, "00123", " A1b ", "甲", "春季赛", "")
+		} else {
+			status(t, w, 400)
+		}
+	}
+	if count != 1 {
+		t.Fatalf("%d successes", count)
+	}
+	status(t, f.redeem("00032", rows[0][1]), 400)
+	status(t, f.admin("events/1/reissue", strings.NewReader(`{"ids":[1]}`), ""), 400)
+	second := f.codes(t, "reissue", "2")[0][1]
+	status(t, f.redeem("00033", rows[1][1]), 400)
+	var sealed []byte
+	if err := f.db.QueryRow("SELECT sealed FROM credentials WHERE person_id=2").Scan(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec("UPDATE credentials SET sealed=(SELECT sealed FROM credentials WHERE person_id=1) WHERE person_id=2"); err != nil {
+		t.Fatal(err)
+	}
+	failed := f.redeem("00033", second)
+	status(t, failed, 500)
+	if failed.Body.String() != `{"error":"服务暂不可用，请稍后重试"}` {
+		t.Fatal("failed decryption exposed claim data")
+	}
+	if _, err := f.db.Exec("UPDATE credentials SET sealed=$1 WHERE person_id=2", sealed); err != nil {
+		t.Fatal(err)
+	}
+	checkClaim(t, f.redeem("00033", second), "00987", "BBb2", "乙", "春季赛", "")
+}
+
+type paused struct {
+	io.Reader
+	once   sync.Once
+	onRead func()
+}
+
+func (p *paused) Read(b []byte) (int, error) { p.once.Do(p.onRead); return p.Reader.Read(b) }
+
+func TestClaimRacesReissue(t *testing.T) {
+	f := setupEvent(t)
+	status(t, f.upload(t, "race.csv", []byte(sheetCSV), "false"), 200)
+	old := f.codes(t, "issue", "1")[0][1]
+	// Synchronize in the Gin handlers after authentication, just before
+	// each operation reads its JSON body and starts its transaction.
+	ready, start := make(chan struct{}, 2), make(chan struct{})
+	gate := func(text string) io.Reader {
+		return &paused{Reader: strings.NewReader(text), onRead: func() { ready <- struct{}{}; <-start }}
+	}
+	claims, swaps := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		claims <- perform(f.h, req("POST", "claim", gate(fmt.Sprintf(`{"studentId":"00032","code":%q}`, old))))
+	}()
+	go func() { swaps <- f.admin("events/1/reissue", gate(`{"ids":[1]}`), "") }()
+	for range 2 {
+		select {
+		case <-ready:
+		case <-time.After(5 * time.Second):
+			close(start)
+			t.Fatal("requests failed to reach the barrier")
+		}
+	}
+	close(start)
+	claim, swap := <-claims, <-swaps
+	status(t, f.redeem("00032", old), 400)
+	if swap.Code == 200 {
+		status(t, claim, 400)
+		fresh := exportedCodes(t, swap)[0][1]
+		for range 2 {
+			if fresh == old || f.codes(t, "export", "1")[0][1] != fresh {
+				t.Fatal("reissue or re-export changed the wrong code")
+			}
+		}
+		status(t, f.redeem("00032", fresh), 200)
+		status(t, f.redeem("00032", fresh), 400)
+	} else {
+		status(t, claim, 200)
+		status(t, swap, 400)
+	}
+	status(t, f.admin("events/1/reissue", strings.NewReader(`{"ids":[1]}`), ""), 400)
+}
+
+func TestSessionLogoutDuringRequest(t *testing.T) {
+	f := setupEvent(t)
+	status(t, f.upload(t, "input.csv", []byte(sheetCSV), "false"), 200)
+	r := req("POST", "admin/events/1/issue", strings.NewReader(`{"ids":[1]}`))
+	r.AddCookie(&http.Cookie{Name: "session", Value: f.session})
+	status(t, perform(f.h, r), 403)
+	body := &paused{Reader: strings.NewReader(`{"ids":[1]}`), onRead: func() {
+		status(t, f.admin("logout", nil, ""), 204)
+	}}
+	status(t, f.admin("events/1/issue", body, ""), 401)
+	var n int
+	if err := f.db.QueryRow("SELECT count(*) FROM claim_tokens").Scan(&n); err != nil || n != 0 {
+		t.Fatal("revoked session issued codes")
+	}
+}
+
+func workbook(t *testing.T, account string) []byte {
+	t.Helper()
+	parts := map[string]string{
+		"xl/sharedStrings.xml": `<sst><si><t>邮箱</t></si><si><t>账户</t></si><si><t>密码</t></si><si><t>00123</t></si></sst>`,
+		"xl/worksheets/sheet1.xml": `<worksheet><sheetData>
+            <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="str"><v>姓名</v></c><c r="E1" t="str"><v>学号</v></c></row>
+            <row r="2"><c r="A2" t="inlineStr"><is><t>a@example.org</t></is></c>` + account + `<c r="C2" t="inlineStr"><is><t xml:space="preserve"> A1b </t></is></c><c r="D2" t="str"><v>甲</v></c><c r="E2" t="str"><v>00032</v></c></row></sheetData></worksheet>`,
+	}
+	return xlsx(t, parts)
+}
+func xlsx(t *testing.T, parts map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	for name, xml := range parts {
+		w, err := z.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.WriteString(w, xml)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestImportValidation(t *testing.T) {
+	f := setupEvent(t)
+	status(t, f.upload(t, "roster.csv", []byte("\ufeff\"姓名\",学号,邮箱,账户,密码\n甲,00032,a@example.org,00123, A1b \n"), "true"), 200)
+	status(t, f.upload(t, "roster.csv", []byte("姓名,学号,邮箱,账户,密码\n甲,00032,\ufeff+bad@example.org,00123,pw\n"), "false"), 400)
+	for _, cell := range []string{`<c r="B2"><v>123</v></c>`, `<c r="B2" t="s"><f>1+1</f><v>3</v></c>`, `<c r="C2" t="s"><v>3</v></c>`} {
+		status(t, f.upload(t, "roster.xlsx", workbook(t, cell), "false"), 400)
+	}
+	status(t, f.upload(t, "roster.csv", []byte(sheetCSV+"丙,00034,+bad@example.org,D,C\n"), "false"), 400)
+	status(t, f.upload(t, "roster.xlsx", workbook(t, `<c r="B2" t="s"><v>3</v></c>`), "false"), 200)
+	var id int64
+	if err := f.db.QueryRow("SELECT id FROM participants WHERE student_id='00032'").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	code := f.codes(t, "issue", fmt.Sprint(id))[0][1]
+	checkClaim(t, f.redeem("00032", code), "00123", " A1b ", "甲", "春季赛", "")
+}

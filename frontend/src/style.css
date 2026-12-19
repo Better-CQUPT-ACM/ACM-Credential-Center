@@ -1,0 +1,281 @@
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#fafafa, #101010);
+  --card: light-dark(#fff, #191919);
+  --fg: light-dark(#151515, #fafafa);
+  --subtle: light-dark(#676767, #b0b0b0);
+  --border: light-dark(#e4e4e4, #373737);
+  --muted: light-dark(#f5f5f5, #282828);
+  --primary: light-dark(#181818, #efefef);
+  --contrast: light-dark(#fafafa, #171717);
+  --danger: light-dark(#bc2121, #ff9898);
+  font: 14px/1.55 'Geist Variable', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  color: var(--fg);
+  background: var(--page);
+  -webkit-font-smoothing: antialiased;
+}
+:root[data-theme="light"] { color-scheme: light }
+:root[data-theme="dark"] { color-scheme: dark }
+* { box-sizing: border-box }
+body, h1, h2, p { margin: 0 }
+h1, h2, strong, b { font-weight: 600 }
+h1 { font-size: 20px; line-height: 1.4 }
+h2, strong { font-size: 16px }
+h1 + p { margin-top: 6px }
+p, code, td { overflow-wrap: anywhere }
+.muted { color: var(--subtle) }
+.error { color: var(--danger) }
+svg { width: 16px; height: 16px; flex-shrink: 0; stroke-width: 1.8 }
+button, .btn, input, select {
+  color: inherit;
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  min-height: 36px;
+  max-width: 100%;
+  padding: 6px 11px;
+  transition: background .15s, border-color .15s, box-shadow .15s;
+}
+button, .btn {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-weight: 500;
+  text-decoration: none;
+}
+button:disabled, input:disabled, select:disabled { opacity: .45; cursor: not-allowed }
+button:hover:enabled, .btn:hover { background: var(--muted) }
+button:active:enabled, .btn:active { transform: translateY(1px) }
+.primary { background: var(--primary); color: var(--contrast); border-color: transparent }
+.primary:hover:enabled, a.primary:hover { background: color-mix(in srgb, var(--primary) 85%, var(--card)) }
+.danger { color: var(--danger) }
+.danger:hover:enabled { background: color-mix(in srgb, var(--danger) 8%, var(--card)) }
+.ghost, .theme-options button { background: transparent; border-color: transparent }
+.icon-btn { padding: 0; width: 36px }
+:focus-visible { outline: 2px solid var(--subtle); outline-offset: 2px }
+input:focus-visible, select:focus-visible {
+  outline: none;
+  border-color: var(--subtle);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--subtle) 18%, transparent);
+}
+input { width: 100%; min-width: 0 }
+input[type="checkbox"] { width: 16px; min-height: 16px; margin: 0; vertical-align: middle; accent-color: var(--fg) }
+select { min-width: 0; cursor: pointer }
+.card {
+  color: var(--fg);
+  background: var(--card);
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  padding: 20px;
+}
+.stack, .field, .auth-card { display: flex; flex-direction: column; gap: 16px }
+.field { font-weight: 500; gap: 7px }
+.field input { font-weight: 400 }
+.row, .topbar, nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
+.spread { justify-content: space-between }
+.end { justify-content: flex-end }
+
+/* 管理员验证 */
+.gate {
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 72px 16px;
+}
+.auth-card {
+  width: min(100%, 416px);
+  padding: 26px;
+  gap: 22px;
+  box-shadow: 0 2px 5px rgb(0 0 0 / .035);
+}
+.auth-card h1 { font-size: 22px }
+.auth-card .primary, .auth-card input { min-height: 42px }
+.mark {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  background: var(--primary);
+  color: var(--contrast);
+}
+.mark svg { width: 23px; height: 23px }
+.search { position: relative }
+.secret { display: flex; align-items: center; gap: 8px; justify-content: space-between; background: var(--muted); border-radius: 8px; padding: 6px 6px 6px 12px }
+.secret code { white-space: pre-wrap; user-select: all; font-size: 15px }
+summary { cursor: pointer; list-style: none }
+summary::-webkit-details-marker { display: none }
+.theme { position: relative; z-index: 1 }
+.gate > .theme { position: absolute; right: 16px; top: 16px }
+.theme svg { width: 18px; height: 18px }
+.moon { display: none }
+[data-theme="dark"] .moon { display: block }
+[data-theme="dark"] .sun { display: none }
+@media (prefers-color-scheme: dark) {
+  [data-theme="system"] .moon { display: block }
+  [data-theme="system"] .sun { display: none }
+}
+.theme-options { position: absolute; top: 42px; right: 0; padding: 4px; border-radius: 10px; box-shadow: 0 5px 14px rgb(0 0 0 / .1) }
+.theme-options button { display: flex; width: 124px; justify-content: flex-start }
+.theme-options span { width: 18px }
+
+/* 管理后台 */
+.topbar { padding: 12px 16px; gap: 16px; border-bottom: 1px solid var(--border); background: var(--card) }
+.topbar .row { margin-left: auto }
+nav { gap: 4px }
+nav button { min-height: 32px; padding: 4px 12px }
+.dashboard { margin: auto; max-width: 1024px; padding: 24px 16px }
+.event-tabs { gap: 24px; border-bottom: 1px solid var(--border) }
+.event-tabs button {
+  padding: 6px 0 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--subtle);
+  background: transparent;
+}
+.event-tabs button:hover:enabled, .event-tabs button[aria-pressed="true"] { color: var(--fg); background: transparent }
+.event-tabs button[aria-pressed="true"] { font-weight: 600; border-color: currentColor }
+.mail-interval input { width: 88px }
+.mail-progress { display: grid; gap: 8px }
+.mail-progress progress { height: 7px }
+.mail-filters button { padding: 4px 8px; border-color: transparent; color: var(--subtle) }
+.mail-filters button[aria-pressed="true"] { color: var(--fg); border-color: var(--border); font-weight: 600 }
+.mail-filters button[aria-pressed="true"] .badge { background: var(--primary); color: var(--contrast) }
+.empty { padding: 42px 20px; text-align: center; color: var(--subtle) }
+.empty svg { width: 30px; height: 30px; margin: 0 auto 10px }
+.empty h2 { margin-bottom: 6px; color: var(--fg) }
+.contest-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 16px }
+.contest-card {
+  display: grid;
+  grid-template-rows: auto auto 1fr auto auto;
+  align-items: start;
+  justify-content: stretch;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  gap: 12px;
+  font-weight: 400;
+}
+.contest-card:hover:enabled { background: var(--card); border-color: var(--subtle); box-shadow: 0 5px 14px rgb(0 0 0 / .04) }
+.contest-card .muted { display: flex; gap: 8px; font-size: 13px }
+.contest-card .muted svg { margin-top: 2px }
+.dashboard h1 { overflow-wrap: anywhere }
+.metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; color: var(--subtle) }
+.metrics b { display: block; font-size: 25px; color: var(--fg); margin-top: 3px }
+progress { width: 100%; height: 5px; background: var(--muted); border-radius: 4px; overflow: hidden; border: none; accent-color: var(--primary) }
+progress::-webkit-progress-bar { background: var(--muted) }
+progress::-webkit-progress-value { background: var(--primary) }
+.table-card { padding: 0; overflow-x: auto }
+.toolbar { padding: 18px }
+.audit-dates, .audit-dates label { display: flex; align-items: center; gap: 12px; white-space: nowrap }
+.audit-dates { flex-wrap: wrap }
+.audit-dates input { width: auto }
+.audit-dates small { margin-left: auto; grid-column: 1 / -1 }
+.search { flex: 1; min-width: 130px }
+.search svg { position: absolute; top: 10px; left: 10px; color: var(--subtle) }
+.search input { padding-left: 34px }
+table { border-collapse: collapse; width: 100%; text-align: left }
+th, td { border-top: 1px solid var(--border); padding: 12px 16px; line-height: 1.45 }
+th { color: var(--subtle); background: var(--page); font-weight: 500; white-space: nowrap }
+th:has(input), td:has(input) { width: 32px; padding-right: 0 }
+tbody tr:hover { background: var(--page) }
+.badge { font-size: 12px; background: var(--muted); border-radius: 6px; padding: 3px 8px; white-space: nowrap }
+.badge.claimed { background: var(--primary); color: var(--contrast) }
+.badge.delivered { background: light-dark(#ebf4ed, #193727); color: light-dark(#376648, #a6dbb6) }
+.badge.accepted, .badge.sending { background: light-dark(#ecf1f7, #263648); color: light-dark(#405a82, #bbd0f0) }
+.badge.failed, .badge.unknown { background: light-dark(#fceeee, #421f1f); color: var(--danger) }
+.badge.revoked, .badge.expired { color: var(--subtle) }
+dialog { width: min(calc(100% - 32px), 440px); max-height: 90dvh; margin: auto }
+dialog::backdrop { background: rgb(0 0 0 / .42) }
+dialog.card { overflow-wrap: anywhere; box-shadow: 0 12px 60px rgb(0 0 0 / .14) }
+.enroll-dialog { width: min(calc(100% - 32px), 530px) }
+.student-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px }
+.drop-file {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 34px 12px;
+  background: var(--page);
+  border: 1px dashed var(--subtle);
+  border-radius: 10px;
+}
+.drop-file svg { width: 25px; height: 25px }
+.drop-file input { position: absolute; inset: 0; height: 100%; cursor: pointer; opacity: 0 }
+.drop-file:hover { background: var(--muted) }
+.drop-file:focus-within { outline: 2px solid var(--subtle); outline-offset: 2px }
+.codes-dialog { width: min(calc(100% - 32px), 600px) }
+.codes { display: grid; gap: 15px; max-height: 46dvh; overflow-y: auto; padding: 0; margin: 0; list-style: none }
+.codes .secret { margin-top: 5px }
+.codes code { font-size: 14px }
+.import-dialog { width: min(calc(100% - 32px), 900px) }
+.template-header { display: block; margin: 8px 0; padding: 10px 12px; background: var(--muted); border-radius: 8px }
+.roster-filters .search { min-width: 210px }
+.roster-filters select { max-width: 145px; text-overflow: ellipsis }
+.roster :is(th, td) { font-size: 13px; padding-inline: 10px }
+.roster .row-select { width: 36px; padding: 12px 0 12px 16px }
+.roster .row-select label { display: flex; align-items: center; gap: 8px }
+.roster .row-select label span { display: none }
+.roster .row-actions { width: 1%; white-space: nowrap }
+.row-actions button { font-size: 13px; padding: 4px 6px; min-height: 30px }
+@media (min-width: 980px) {
+  .table-card .roster td[data-label="学号"] { min-width: 112px }
+}
+@media (max-width: 840px) {
+  .roster-filters .search { flex-basis: 100% }
+  .roster-filters select { flex: 1 1 calc(50% - 4px); max-width: 100% }
+  .roster, .roster :is(thead, tbody, tr) { display: block }
+  .roster th:not(.row-select) { position: absolute; clip-path: inset(100%); width: 1px; height: 1px; padding: 0 }
+  .roster th.row-select { display: block; width: 100% }
+  .roster th.row-select:empty { display: none }
+  .roster .row-select label span { display: inline }
+  .roster tbody tr {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    border-top: 1px solid var(--border);
+    padding: 16px;
+  }
+  .roster td.row-select { position: absolute; top: 12px; right: 12px; padding: 4px; width: auto; border: 0 }
+  .roster td[data-label] { min-width: 0; padding: 0; border: 0 }
+  .roster td:is([data-label="邮箱"], [data-label="领取时间"], [data-label="更新时间"]) { grid-column: 1 / -1 }
+  .roster td[data-label]::before { display: block; content: attr(data-label); color: var(--subtle); margin-bottom: 3px; font-size: 12px }
+  .roster td.row-select ~ td:nth-child(3) { padding-right: 24px }
+  .roster td.row-actions { grid-column: 1 / -1; width: auto; border: none; padding: 0; display: flex; flex-wrap: wrap; gap: 6px }
+  .roster td.row-actions:empty { display: none }
+  .row-actions button { padding-inline: 10px; border-color: var(--border); min-height: 36px }
+  .import-dialog .roster tbody tr { padding-inline: 0 }
+}
+@media (max-width: 650px) {
+  .topbar { gap: 10px }
+  .topbar nav { order: 1; width: 100% }
+  .toolbar { padding: 14px }
+  .audit-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .audit-dates label { display: grid; min-width: 0; gap: 6px }
+  .audit-dates input { width: 100%; padding-inline: 6px }
+  .audit-dates button { grid-column: 1 / -1; justify-self: end }
+  .toolbar button { font-size: 13px; padding-inline: 8px }
+  .student-fields { grid-template-columns: 1fr }
+  .metrics { grid-template-columns: repeat(2, 1fr) }
+  .auth-card { padding: 20px }
+  .auth-card input, select { font-size: 16px }
+  th, td { padding: 10px; font-size: 13px }
+  td { min-width: 72px }
+  td:has(input) { min-width: 28px }
+  td:nth-child(2) { min-width: 120px }
+}
+@media (max-width: 395px) {
+  .audit-dates { grid-template-columns: minmax(0, 1fr) }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { transition: none !important }
+}
