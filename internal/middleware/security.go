@@ -131,8 +131,12 @@ func Security(cfg *config.Config) gin.HandlerFunc {
 			if r.URL.Path == "/api/claim" {
 				size = 1024
 			}
-			if upload {
+			// Resends carry three ID arrays. Award lists may also contain 5,000 names.
+			mailAction := c.FullPath() == "/api/admin/events/:id/mail/:action"
+			if upload || mailAction && c.Param("action") == "add" && c.Query("kind") == model.MailAward {
 				size = 5 << 20
+			} else if mailAction {
+				size = 320 << 10
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, size)
 		}

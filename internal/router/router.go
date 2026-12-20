@@ -58,6 +58,8 @@ func New(cfg *config.Config, s *service.Service) *gin.Engine {
 	admin.POST("/events/:id/student-id", h.FillStudentID)
 	admin.POST("/events/:id/delete-event", h.DeleteEvent)
 	admin.GET("/events/:id/mail", h.Mail)
+	admin.GET("/mail/templates", h.MailTemplates)
+	admin.POST("/mail/templates", h.SaveMailTemplates)
 	admin.GET("/events/:id/mail/progress", h.MailProgress)
 	mailLimit := limits.Limit(s, "mail", 60, 30)
 	admin.POST("/events/:id/mail/interval", mailLimit, h.MailInterval)

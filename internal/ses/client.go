@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common"
 	tcerr "github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common/errors"
@@ -23,9 +24,15 @@ const endpoint = "ses.tencentcloudapi.com"
 var beijing = time.FixedZone("UTC+8", 8*60*60)
 
 type Client struct {
-	api                    *tc.Client
-	from, replyTo, subject string
-	templateID             uint64
+	api           *tc.Client
+	from, replyTo string
+	templates     map[string]template
+}
+
+type template struct {
+	defaultID uint64
+	subject   string
+	detailKey string
 }
 
 type transport struct{}
@@ -50,7 +57,15 @@ func New(cfg *config.SES) (*Client, error) {
 		return nil, errors.New("邮件服务配置无效")
 	}
 	api.WithHttpTransport(transport{})
-	return &Client{api: api, from: cfg.From, replyTo: cfg.ReplyTo, subject: cfg.Subject, templateID: cfg.TemplateID}, nil
+	return &Client{api: api, from: cfg.From, replyTo: cfg.ReplyTo, templates: map[string]template{
+		model.MailClaim:     {cfg.TemplateID, cfg.Subject, ""},
+		model.MailPromotion: {cfg.PromotionTemplateID, cfg.PromotionSubject, "next_event_name"},
+		model.MailAward:     {cfg.AwardTemplateID, cfg.AwardSubject, "award"},
+	}}, nil
+}
+
+func (c *Client) DefaultTemplateID(kind string) uint64 {
+	return c.templates[kind].defaultID
 }
 
 // These variables occur in HTML text nodes, never in markup or URL attributes.
@@ -64,21 +79,58 @@ func text(s string) string {
 	return strings.NewReplacer("{", "&#123;", "}", "&#125;").Replace(html.EscapeString(s))
 }
 
+// Give narrow mail clients optional breaks between phrases. Add them only
+// to escaped display text, never to stored names, codes or addresses.
+var titleBreaks = strings.NewReplacer(
+	"大学生", "\u200b大学生", "大学", "大学\u200b", "学院", "学院\u200b",
+	"届", "届\u200b", "程序设计", "\u200b程序设计", "本科生", "\u200b本科生",
+	"竞赛", "竞赛\u200b", "大赛", "大赛\u200b", "赛区", "赛区\u200b",
+	"专业组", "专业组\u200b", "年级组", "年级组\u200b", "最佳", "\u200b最佳",
+	"（", "\u200b（", "）", "）\u200b", "“", "\u200b“", "杯”", "杯”\u200b",
+	"暨 ", "\u200b暨\u00a0", "暨", "\u200b暨",
+)
+
+func resultTitle(s string) string {
+	value := text(s)
+	if utf8.RuneCountInString(s) <= 13 {
+		return value
+	}
+	value = strings.Trim(titleBreaks.Replace(value), "\u200b")
+	return strings.ReplaceAll(value, "\u200b\u200b", "\u200b")
+}
+
 func (c *Client) Send(ctx context.Context, m model.Notification) (string, string) {
-	values, _ := json.Marshal(map[string]string{
-		"name": text(m.Name), "event_name": text(m.Event), "code": m.Code,
-		"start_time": m.Starts.In(beijing).Format(time.DateTime),
-		"end_time":   m.Ends.In(beijing).Format(time.DateTime),
-	})
+	tpl, ok := c.templates[m.Kind]
+	if !ok || m.TemplateID == 0 {
+		return model.MailFailed, ""
+	}
+	data := map[string]string{"name": text(m.Name)}
+	if tpl.detailKey == "" {
+		if strings.TrimSpace(m.Code) == "" {
+			return model.MailFailed, ""
+		}
+		data["event_name"] = text(m.Event)
+		data["code"] = m.Code
+		data["start_time"] = m.Starts.In(beijing).Format(time.DateTime)
+		data["end_time"] = m.Ends.In(beijing).Format(time.DateTime)
+	} else {
+		detail := resultTitle(m.Detail)
+		if strings.TrimSpace(detail) == "" {
+			return model.MailFailed, ""
+		}
+		data["event_name"] = resultTitle(m.Event)
+		data[tpl.detailKey] = detail
+	}
+	values, _ := json.Marshal(data)
 	req := tc.NewSendEmailRequest()
 	req.FromEmailAddress = &c.from
-	req.Subject = &c.subject
+	req.Subject = &tpl.subject
 	req.Destination = []*string{&m.To}
 	if c.replyTo != "" {
 		req.ReplyToAddresses = &c.replyTo
 	}
 	req.TriggerType = common.Uint64Ptr(1)
-	req.Template = &tc.Template{TemplateID: &c.templateID, TemplateData: common.StringPtr(string(values))}
+	req.Template = &tc.Template{TemplateID: &m.TemplateID, TemplateData: common.StringPtr(string(values))}
 	response, err := c.api.SendEmailWithContext(ctx, req)
 	if err != nil {
 		var sdk *tcerr.TencentCloudSDKError
@@ -105,7 +157,7 @@ func (c *Client) Send(ctx context.Context, m model.Notification) (string, string
 		return model.MailUnknown, ""
 	}
 	id := *response.Response.MessageId
-	if id == "" || len(id) > 256 || strings.Contains(id, m.Code) || strings.ContainsAny(id, "\r\n@") {
+	if id == "" || len(id) > 256 || strings.ContainsAny(id, "\r\n@") || (m.Code != "" && strings.Contains(id, m.Code)) {
 		return model.MailUnknown, ""
 	}
 	return model.MailAccepted, id

@@ -6,19 +6,58 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+
 	"github.com/gin-gonic/gin"
 )
+
+func (h *Controller) MailTemplates(c *gin.Context) {
+	settings, err := h.App.MailTemplates()
+	reply(c, settings, err)
+}
+
+func (h *Controller) SaveMailTemplates(c *gin.Context) {
+	var form struct {
+		Version                 *int64 `json:"version"`
+		Claim, Promotion, Award *string
+	}
+	if !decode(c, &form) || form.Version == nil || form.Claim == nil || form.Promotion == nil || form.Award == nil {
+		middleware.Fail(c, model.Invalid("请提交完整的模板配置"))
+		return
+	}
+	settings, err := h.App.SaveMailTemplates(middleware.Session(c), model.MailTemplates{
+		Version: *form.Version, Claim: *form.Claim, Promotion: *form.Promotion, Award: *form.Award,
+	})
+	reply(c, settings, err)
+}
+
+func mailKind(c *gin.Context) string {
+	values, ok := c.GetQueryArray("kind")
+	if !ok {
+		return model.MailClaim
+	}
+	if len(values) == 1 {
+		switch values[0] {
+		case model.MailClaim, model.MailPromotion, model.MailAward:
+			return values[0]
+		}
+	}
+	middleware.Fail(c, model.Invalid("请指定有效的通知类型"))
+	return ""
+}
 
 func (h *Controller) Mail(c *gin.Context) {
 	eid := eventID(c)
 	if eid == 0 {
 		return
 	}
-	h.mailReport(c, eid, "")
+	h.mailReport(c, eid, mailKind(c), "")
 }
 
-func (h *Controller) mailReport(c *gin.Context, eid int64, cursor string) {
-	result, err := h.App.MailStatuses(eid)
+func (h *Controller) mailReport(c *gin.Context, eid int64, kind, cursor string) {
+	if kind == "" {
+		return
+	}
+	result, err := h.App.MailStatuses(eid, kind)
 	if err != nil {
 		middleware.Fail(c, err)
 		return
@@ -43,8 +82,12 @@ func (h *Controller) MailProgress(c *gin.Context) {
 	if eid == 0 {
 		return
 	}
+	kind := mailKind(c)
+	if kind == "" {
+		return
+	}
 	if cursor, ok := c.GetQuery("cursor"); ok {
-		h.mailReport(c, eid, cursor)
+		h.mailReport(c, eid, kind, cursor)
 		return
 	}
 	result, err := h.App.MailProgress(eid)
@@ -89,13 +132,11 @@ func (h *Controller) QueueMail(c *gin.Context) {
 		c.Status(204)
 		return
 	}
-	var form struct {
-		QueueID       int64   `json:"queueId"`
-		IDs           []int64 `json:"ids"`
-		TokenIDs      []int64 `json:"tokenIds"`
-		JobIDs        []int64 `json:"jobIds"`
-		ConfirmResend *bool   `json:"confirmResend"`
+	kind := mailKind(c)
+	if kind == "" {
+		return
 	}
+	var form model.MailRequest
 	if !decode(c, &form) || (action != "resend" && form.ConfirmResend != nil) || (action != "send" && form.QueueID != 0) {
 		middleware.Fail(c, model.Invalid("请指定要操作的选手"))
 		return
@@ -104,7 +145,15 @@ func (h *Controller) QueueMail(c *gin.Context) {
 		middleware.Fail(c, model.Invalid("请先确认补发邮件"))
 		return
 	}
-	if err := h.App.QueueMail(middleware.Session(c), eid, form.QueueID, action, form.IDs, form.TokenIDs, form.JobIDs); err != nil {
+	if action == "add" || action == "edit" || action == "remove" {
+		if err := h.App.ChangeMailList(middleware.Session(c), eid, kind, action, form); err != nil {
+			middleware.Fail(c, err)
+			return
+		}
+		c.JSON(200, gin.H{"count": len(form.IDs)})
+		return
+	}
+	if err := h.App.QueueMail(middleware.Session(c), eid, kind, action, form); err != nil {
 		middleware.Fail(c, err)
 		return
 	}

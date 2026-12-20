@@ -55,9 +55,26 @@ type claimToken struct {
 	Credential *credential `gorm:"belongsTo:Credential;foreignKey:PersonID;references:PersonID;constraint:claim_tokens_person_id_fkey,OnDelete:CASCADE"`
 }
 
+type mailSettings struct {
+	ID                  int16 `gorm:"primaryKey;autoIncrement:false;check:mail_settings_singleton,id=1"`
+	model.MailTemplates `gorm:"embedded"`
+}
+
+type mailEntry struct {
+	ID       int64        `gorm:"primaryKey"`
+	PersonID int64        `gorm:"not null;uniqueIndex:one_mail_entry"`
+	Kind     string       `gorm:"not null;uniqueIndex:one_mail_entry;check:mail_entry_kind,kind IN ('promotion','award')"`
+	Detail   string       `gorm:"not null"`
+	Person   *participant `gorm:"constraint:OnDelete:CASCADE"`
+}
+
 type mailJob struct {
 	ID                int64  `gorm:"primaryKey;index:mail_pending,where:status='queued';index:mail_check,priority:2"`
-	TokenID           int64  `gorm:"not null;unique"`
+	PersonID          int64  `gorm:"not null;index;uniqueIndex:one_result_mail,where:token_id IS NULL"`
+	TokenID           *int64 `gorm:"unique"`
+	Kind              string `gorm:"not null;default:'claim';uniqueIndex:one_result_mail;check:mail_jobs_kind_check,(kind='claim' AND token_id IS NOT NULL AND detail='') OR (kind IN ('promotion','award') AND token_id IS NULL AND detail<>'')"`
+	Detail            string `gorm:"not null;default:''"`
+	PreviousDetail    *string
 	Status            string `gorm:"not null;check:mail_jobs_status_check,status IN ('queued','sending','accepted','delivered','failed','unknown','cancelled')"`
 	Updated           int64  `gorm:"not null"`
 	Sent              *int64
@@ -66,8 +83,9 @@ type mailJob struct {
 	Checks            int    `gorm:"size:32;not null;default:0"`
 	PreviousStatus    *string
 	PreviousUpdated   *int64
-	PreviousRecipient bool        `gorm:"not null;default:false"`
-	Token             *claimToken `gorm:"constraint:mail_jobs_token_id_fkey,OnDelete:CASCADE"`
+	PreviousRecipient bool         `gorm:"not null;default:false"`
+	Person            *participant `gorm:"constraint:mail_jobs_person_id_fkey,OnDelete:CASCADE"`
+	Token             *claimToken  `gorm:"constraint:mail_jobs_token_id_fkey,OnDelete:CASCADE"`
 }
 
 type mailSchedule struct {
@@ -102,14 +120,26 @@ type keyCheck struct {
 func (keyCheck) TableName() string { return "key_check" }
 
 func migrate(db *gorm.DB) error {
+	// Older jobs only reference a claim token. Populate its owner before
+	// AutoMigrate adds the required participant FK and allows tokenless jobs.
+	m := db.Migrator()
+	if m.HasTable(&mailJob{}) && !m.HasColumn(&mailJob{}, "PersonID") {
+		if err := db.Table("mail_jobs").Migrator().AddColumn(&struct{ PersonID int64 }{}, "PersonID"); err != nil {
+			return err
+		}
+		owner := db.Model(&claimToken{}).Select("person_id").Where(clause.Eq{Column: "id", Value: clause.Column{Table: "mail_jobs", Name: "token_id"}})
+		if err := db.Model(&mailJob{}).Where(map[string]any{"person_id": nil}).Update("person_id", owner).Error; err != nil {
+			return err
+		}
+	}
+	createLists := !m.HasTable(&mailEntry{})
 	if err := db.AutoMigrate(&session{}, &event{}, &participant{}, &credential{}, &claimToken{},
-		&mailJob{}, &mailSchedule{}, &mailQueueVersion{}, &auditLog{}, &keyCheck{}); err != nil {
+		&mailJob{}, &mailEntry{}, &mailSettings{}, &mailSchedule{}, &mailQueueVersion{}, &auditLog{}, &keyCheck{}); err != nil {
 		return err
 	}
 
 	// Only student IDs identify participants within an event. AutoMigrate
 	// deliberately keeps obsolete constraints and standalone indexes.
-	m := db.Migrator()
 	for _, old := range []struct {
 		table any
 		name  string
@@ -127,10 +157,26 @@ func migrate(db *gorm.DB) error {
 			}
 		}
 	}
-	return migrateMail(db)
+	return migrateMail(db, createLists)
 }
 
-func migrateMail(db *gorm.DB) error {
+func migrateMail(db *gorm.DB, createLists bool) error {
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&mailSettings{ID: 1}).Error; err != nil {
+		return err
+	}
+	// Preserve notices created before lists could be prepared separately.
+	if createLists {
+		var jobs []mailJob
+		if err := db.Where(map[string]any{"token_id": nil}).FindInBatches(&jobs, 500, func(_ *gorm.DB, _ int) error {
+			entries := make([]mailEntry, len(jobs))
+			for i, job := range jobs {
+				entries[i] = mailEntry{Kind: job.Kind, PersonID: job.PersonID, Detail: job.Detail}
+			}
+			return db.Create(&entries).Error
+		}).Error; err != nil {
+			return err
+		}
+	}
 	// Carry the last dispatch time forward only for events without a schedule.
 	var missing []int64
 	scheduled := db.Model(&mailSchedule{}).Select("event_id")
@@ -139,8 +185,7 @@ func migrateMail(db *gorm.DB) error {
 	}
 	for _, eid := range missing {
 		schedule := mailSchedule{EventID: eid}
-		tokens := eventTokens(db, eid).Select("id")
-		if err := db.Model(&mailJob{}).Where(inQuery("token_id", tokens)).Not(map[string]any{"sent": nil}).
+		if err := eventJobs(db, eid, "").Not(map[string]any{"sent": nil}).
 			Order(descending("sent")).Limit(1).Pluck("sent", &schedule.LastAttempt).Error; err != nil {
 			return err
 		}
@@ -160,16 +205,16 @@ func migrateMail(db *gorm.DB) error {
 	}
 
 	// Upgrade only unversioned queues with active jobs, excluding past receipts.
-	jobs := db.Model(&mailJob{}).Select("token_id").Where(clause.Eq{Column: "status", Value: []string{model.MailQueued, model.MailSending}})
+	jobs := db.Model(&mailJob{}).Where(clause.Eq{Column: "status", Value: []string{model.MailQueued, model.MailSending}})
 	unversioned := db.Model(&mailSchedule{}).Select("event_id").Where(clause.Eq{Column: "queue_id", Value: 0})
-	var pending []claimToken
-	if err := db.Select("id").InnerJoins("Credential", db.Select("event_id")).
-		Where(inQuery("id", jobs)).Where(inQuery("event_id", unversioned)).Find(&pending).Error; err != nil {
+	var pending []mailJob
+	if err := jobs.Select("mail_jobs.id").InnerJoins("Person", db.Select("event_id")).
+		Where(inQuery("event_id", unversioned)).Find(&pending).Error; err != nil {
 		return err
 	}
 	totals := make(map[int64]int)
-	for _, token := range pending {
-		totals[token.Credential.EventID]++
+	for _, job := range pending {
+		totals[job.Person.EventID]++
 	}
 	for eid, total := range totals {
 		id, err := nextQueueID(db)

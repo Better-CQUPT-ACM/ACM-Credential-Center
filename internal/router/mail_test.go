@@ -19,6 +19,8 @@ type mailRecorder struct {
 	sent chan model.Notification
 }
 
+func (m *mailRecorder) DefaultTemplateID(string) uint64 { return 123 }
+
 func (m *mailRecorder) Send(_ context.Context, msg model.Notification) (string, string) {
 	m.sent <- msg
 	if msg.To == "b@example.org" {
@@ -80,6 +82,66 @@ func (f *fixture) waitMail(t *testing.T, pid int64, status string) model.MailSta
 	}
 	t.Fatalf("missing mail state %s", status)
 	return model.MailStatus{}
+}
+
+func TestConfigureMailTemplates(t *testing.T) {
+	f := setupEvent(t)
+	const path = "mail/templates"
+	read := func() model.MailTemplates {
+		t.Helper()
+		var cfg model.MailTemplates
+		if err := json.Unmarshal([]byte(f.get(t, path)), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	write := func(body string, want int) {
+		t.Helper()
+		status(t, f.admin(path, strings.NewReader(body), ""), want)
+	}
+	status(t, perform(f.h, req("GET", "admin/"+path, nil)), 401)
+	if cfg := read(); cfg.ServiceReady || cfg.Version != 0 {
+		t.Fatal("unexpected mail provider")
+	}
+	app, sent := f.recordNotices()
+	if cfg := read(); !cfg.ServiceReady || cfg.Claim != "123" || cfg.Promotion != "123" {
+		t.Fatal("missing environment defaults")
+	}
+	const empty = `{"version":0,"claim":"","promotion":"","award":""}`
+	write(`{"version":0,"claim":"123"}`, 400)
+	write(`{"version":0,"claim":"","promotion":"","award":"","enabled":true}`, 400)
+	for _, id := range []string{"0", "-1", "1e2", "1.2", "18446744073709551616", "oops"} {
+		write(fmt.Sprintf(`{"version":0,"claim":"","promotion":%q,"award":""}`, id), 400)
+	}
+	write(empty, 200)
+	write(empty, 400)
+	if cfg := read(); cfg.Version != 1 || cfg.Award != "" || !cfg.ServiceReady {
+		t.Fatal("clearing templates failed")
+	}
+	status(t, f.admin("events/1/participants", strings.NewReader(single), ""), 204)
+	report := f.addNotices(t, model.MailAward, `{"ids":[1],"awards":["金奖"]}`, 1)
+	if report.Enabled {
+		t.Fatal("environment default used after clearing template")
+	}
+	status(t, f.mailAction("send?kind=award", noticeBatch(report, 1)), 400)
+	f.runMail(t, app)
+	write(`{"version":1,"claim":"","promotion":"","award":" 18446744073709551615 "}`, 200)
+	if f.noticeReport(t, model.MailPromotion).Enabled || !f.noticeReport(t, model.MailAward).Enabled {
+		t.Fatal("template availability did not update independently")
+	}
+	status(t, f.mailAction("send?kind=award", noticeBatch(report, 1)), 202)
+	select {
+	case msg := <-sent:
+		if msg.TemplateID != ^uint64(0) || msg.Detail != "金奖" {
+			t.Fatal("dispatch did not use current template")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not pick up template")
+	}
+	f.enableMail()
+	if cfg := read(); cfg.Version != 2 || cfg.Claim != "" || cfg.Award != "18446744073709551615" {
+		t.Fatal("saved settings did not survive restart")
+	}
 }
 
 func TestMailDelivery(t *testing.T) {

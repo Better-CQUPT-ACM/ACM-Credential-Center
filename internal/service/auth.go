@@ -13,6 +13,8 @@ type Service struct {
 	store       *repository.Store
 	operator    *secure.Operator
 	mailer      Mailer
+	templateMu  sync.Mutex
+	templates   *model.MailTemplates
 	loginMu     sync.Mutex
 	failures    int
 	lockedUntil time.Time

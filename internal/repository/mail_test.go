@@ -40,11 +40,32 @@ func TestMailScheduleUpgrade(t *testing.T) {
 		create(&credential{PersonID: p.ID, EventID: p.EventID, AccountTag: tag, Sealed: tag})
 		create(&claimToken{PersonID: p.ID, Digest: tag, Issued: 1, SealedCode: tag})
 	}
-	create(&[]mailJob{
+	// Match the original schema: a required token, no participant or kind.
+	for _, column := range []string{"PersonID", "Kind", "Detail", "PreviousDetail"} {
+		if err := db.Migrator().DropColumn(&mailJob{}, column); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type legacyJob struct {
+		TokenID int64 `gorm:"not null;unique"`
+		Status  string
+		Updated int64
+		Sent    *int64
+	}
+	if err := db.Table("mail_jobs").Migrator().AlterColumn(&legacyJob{}, "TokenID"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Table("mail_jobs").Create(&[]legacyJob{
 		{TokenID: 1, Status: model.MailAccepted, Updated: 1234, Sent: new(int64(1234))},
 		{TokenID: 2, Status: model.MailQueued, Updated: 1234},
-	})
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 	store := open()
+	create(&mailJob{PersonID: 2, Kind: model.MailAward, Detail: "优秀奖", Status: model.MailDelivered, Updated: 1234})
+	if err := db.Migrator().DropTable(&mailEntry{}); err != nil {
+		t.Fatal(err)
+	}
 	var schedule mailSchedule
 	if err := db.Take(&schedule, 1).Error; err != nil || schedule.IntervalSeconds != 3 || schedule.LastAttempt != 1234 {
 		t.Fatal("previous attempt not migrated")
@@ -54,6 +75,10 @@ func TestMailScheduleUpgrade(t *testing.T) {
 	}
 	store.Close()
 	store = open()
+	awards, err := store.MailStatuses(1, model.MailAward)
+	if err != nil || len(awards.Rows) != 1 || awards.Rows[0].EntryID == nil || awards.Rows[0].Detail != "优秀奖" || awards.Rows[0].Status != model.MailDelivered {
+		t.Fatal("legacy delivery not restored in award list")
+	}
 	events, err := store.Events()
 	if err != nil || len(events) != 1 || events[0].MailIntervalSeconds != 3600 {
 		t.Fatal("restart reset interval")
@@ -83,7 +108,7 @@ func TestMailScheduleUpgrade(t *testing.T) {
 	if err := store.Transaction(func(tx *Tx) error { _, err := tx.ControlMail(1, paused.ID, "cancel"); return err }); err != nil {
 		t.Fatal(err)
 	}
-	result, err := store.MailStatuses(1)
+	result, err := store.MailStatuses(1, model.MailClaim)
 	if err != nil || len(result.Rows) != 2 || result.Rows[1].Status != "unknown" || result.Queue.Cancelled != 1 {
 		t.Fatal("ambiguous legacy job treated as a first send")
 	}
