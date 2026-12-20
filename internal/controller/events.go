@@ -140,6 +140,42 @@ func (h *Controller) AddParticipant(c *gin.Context) {
 	}
 	reply(c, nil, h.App.Add(middleware.Session(c), id, form.Profile, form.LoginPair))
 }
+
+func (h *Controller) GenerateCredentials(c *gin.Context) {
+	id := eventID(c)
+	if id == 0 {
+		return
+	}
+	var req service.GenerateRequest
+	if !decode(c, &req) {
+		middleware.Fail(c, model.Invalid("请指定选手和有效的生成规则"))
+		return
+	}
+	count, err := h.App.Generate(middleware.Session(c), id, req)
+	reply(c, gin.H{"count": count}, err)
+}
+
+func (h *Controller) ExportCredentials(c *gin.Context) {
+	id := eventID(c)
+	if id == 0 {
+		return
+	}
+	var req struct {
+		IDs []int64 `json:"ids"`
+		All bool    `json:"all"`
+	}
+	if !decode(c, &req) {
+		middleware.Fail(c, model.Invalid("请指定导出范围"))
+		return
+	}
+	data, err := h.App.ExportCredentials(middleware.Session(c), id, req.IDs, req.All)
+	if err != nil {
+		middleware.Fail(c, err)
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="credentials.xlsx"`)
+	c.Data(200, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data)
+}
 func (h *Controller) EditParticipant(c *gin.Context) {
 	eid := eventID(c)
 	if eid == 0 {
