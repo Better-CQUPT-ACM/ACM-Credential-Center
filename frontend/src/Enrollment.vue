@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { Download, Upload } from '@lucide/vue'
-import { type AdminApi, RequestError, validStudentId } from './api'
+import { type AdminApi, RequestError, TransferError, validStudentId } from './api'
+import { hasPasswordSpace, passwordSpaceNotice } from './passwordSpaces'
 import { download, importFields, importHeader, profile, profileChanges, profileColumns, requiredField, templateCsv,
   type Contest, type Participant, type Profile } from './roster'
 import Modal from './Modal.vue'
@@ -16,6 +17,7 @@ const changes = computed(() => props.person ? profileChanges(draft, props.person
 const unchanged = computed(() => changes.value && !Object.keys(changes.value).length)
 const file = ref<File>()
 const preview = shallowRef<{ count: number; rows: Profile[] }>()
+const spaceNotice = ref('')
 const busy = ref(false)
 const error = ref('')
 const base = '/events/' + props.contest.id
@@ -23,7 +25,7 @@ const base = '/events/' + props.contest.id
 function pick(files?: FileList | null) {
   if (busy.value) return
   preview.value = file.value = undefined
-  error.value = ''
+  spaceNotice.value = error.value = ''
   if (!files?.length) return
   const first = files[0]
   if (files.length !== 1 || !/\.(csv|xlsx)$/i.test(first.name) || !first.size || first.size > 5 * 1024 * 1024) {
@@ -43,7 +45,7 @@ async function submit(event: Event) {
   busy.value = true
   try {
     if (props.person) {
-      if (changes.value?.studentId !== undefined && !validStudentId(draft.studentId)) {
+      if (changes.value?.studentId !== undefined && !validStudentId(changes.value.studentId)) {
         error.value = '学号须为 1 至 64 个字符，不能包含空格或隐藏字符。'
         return
       }
@@ -55,6 +57,7 @@ async function submit(event: Event) {
       const form = event.target as HTMLFormElement
       const values = Object.fromEntries(new FormData(form))
       form.querySelectorAll<HTMLInputElement>('input[type=password]').forEach(field => { field.value = '' })
+      spaceNotice.value = ''
       await props.api(base + '/participants', values)
       emit('complete', '已添加 1 位选手。')
       return
@@ -64,10 +67,14 @@ async function submit(event: Event) {
     data.set('file', file.value)
     data.set('preview', String(!preview.value))
     const { count, rows } = await props.api<{ count: number; rows?: Profile[] }>(base + '/import', data)
-    if (!preview.value) preview.value = { count, rows: rows?.map(profile) ?? [] }
-    else emit('complete', '已导入 ' + count + ' 位选手。')
+    if (!preview.value) {
+      preview.value = { count, rows: rows?.map(profile) ?? [] }
+      spaceNotice.value = await passwordSpaceNotice(file.value)
+    } else emit('complete', '已导入 ' + count + ' 位选手。')
   } catch (e) {
-    error.value = e instanceof RequestError ? e.message : '连接中断，请刷新名单核对结果，再决定是否重试。'
+    if (e instanceof RequestError) error.value = e.message
+    else if (e instanceof TransferError) error.value = '连接中断，请刷新名单核对结果，再决定是否重试。'
+    else throw e
   } finally {
     busy.value = false
   }
@@ -82,10 +89,12 @@ async function submit(event: Event) {
       <div v-if="mode === 'single'" class="student-fields">
         <label v-for="(label, key) in fields" :key="key" class="field">
           <span>{{ label }}<small v-if="!requiredField(key, person)" class="muted">（选填）</small></span>
-          <input v-if="key === 'password' || key === 'username'" type="password" :name="key" required
+          <input v-if="key === 'password' || key === 'username'" type="password" :name="key"
+            @input="key === 'password' && (spaceNotice = hasPasswordSpace(($event.target as HTMLInputElement).value) ? '密码包含空格，请核对。' : '')"
             :disabled="busy" :autocomplete="key === 'password' ? 'new-password' : 'off'" />
           <input v-else v-model="draft[key]" :name="key" :required="requiredField(key, person)" :disabled="busy"
             :spellcheck="false" autocapitalize="none" :type="key === 'email' ? 'email' : 'text'" />
+          <small v-if="key === 'password' && spaceNotice" role="status" class="muted">{{ spaceNotice }}</small>
         </label>
       </div>
       <template v-else>
@@ -102,11 +111,11 @@ async function submit(event: Event) {
             <button type="button" @click="downloadTemplate"><Download />下载 CSV 模板</button>
           </div>
           <code class="template-header">{{ importHeader }}</code>
-          <p>姓名、学号、邮箱、账户和密码必填。类别、学院、考场号可省列或留空。</p>
-          <p class="muted">学号、账户和密码请用文本格式，保留前导零。</p>
+          <p class="muted">姓名、学号、邮箱必填，其他列可省略。</p>
         </div>
         <template v-else>
           <p role="status">共 {{ preview.count }} 位选手<span v-if="preview.rows.length">，预览前 {{ preview.rows.length }} 行</span>。</p>
+          <p v-if="spaceNotice" role="status" class="muted">{{ spaceNotice }}</p>
           <RosterTable v-if="preview.rows.length" :rows="preview.rows" />
         </template>
         <progress v-if="busy" aria-label="正在处理文件" />

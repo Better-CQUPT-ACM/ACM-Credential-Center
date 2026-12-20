@@ -7,6 +7,13 @@ export class RequestError extends Error {
   }
 }
 
+export class TransferError extends Error {}
+
+function transferFailed(error: unknown): never {
+  if (error instanceof TypeError || error instanceof SyntaxError) throw new TransferError('请求或响应传输失败')
+  throw error
+}
+
 export function explain(error: unknown) {
   return error instanceof RequestError ? error.message : '连接中断，请检查网络后重试。'
 }
@@ -50,7 +57,8 @@ export async function claimCredentials(studentId: string, code: string): Promise
   throw new RequestError(status, '无法确认领取结果，请联系组委会。')
 }
 
-export type AdminApi = <T>(path: string, body?: object, csv?: boolean, signal?: AbortSignal) => Promise<T>
+export type DownloadFormat = 'csv' | 'xlsx'
+export type AdminApi = <T>(path: string, body?: object, format?: DownloadFormat, signal?: AbortSignal) => Promise<T>
 
 export function renewsSession(path: string) {
   return !path.split('?', 1)[0].endsWith('/mail/progress')
@@ -86,7 +94,7 @@ export function loginError(error: unknown) {
   return error instanceof RequestError && error.status === 401 ? '账号或密码错误。' : explain(error)
 }
 
-export async function request<T>(path: string, body?: object, csrf?: string, csv = false, signal?: AbortSignal): Promise<T> {
+export async function request<T>(path: string, body?: object, csrf?: string, format?: DownloadFormat, signal?: AbortSignal): Promise<T> {
   const headers = new Headers()
   if (body && csrf) headers.set('X-CSRF-Token', csrf)
   const multipart = body instanceof FormData
@@ -102,18 +110,21 @@ export async function request<T>(path: string, body?: object, csrf?: string, csv
     redirect: 'error',
     // 同源 POST 保留 Origin 供服务端校验。兑换码只放在请求体。
     referrerPolicy: 'same-origin',
-  })
+  }).catch(transferFailed)
   if (!res.ok) {
-    const detail = await res.json().catch(() => null)
+    const detail = await res.json().catch(error => {
+      if (!(error instanceof SyntaxError)) transferFailed(error)
+    })
     const fallback = res.status === 429 ? '请求过于频繁，请稍后再试。' : '请求失败，请稍后再试。'
     throw new RequestError(res.status, detail?.error || fallback)
   }
-  if (csv) {
-    if (res.status !== 200 || !/^text\/csv(?:;|$)/i.test(res.headers.get('Content-Type') ?? '')) {
-      throw new RequestError(502, '下载内容异常，请刷新名单核对发码状态。')
+  if (format) {
+    const mime = format === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    if (res.status !== 200 || res.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase() !== mime) {
+      throw new RequestError(502, format === 'csv' ? '下载内容异常，请刷新名单核对发码状态。' : '下载内容不是有效的 XLSX 文件。')
     }
-    return await res.blob() as T
+    return await res.blob().catch(transferFailed) as T
   }
   if (res.status === 204) return undefined as T
-  return res.json()
+  return res.json().catch(transferFailed)
 }

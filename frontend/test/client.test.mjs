@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import { adminSession, auditPath, claimCredentials, deleteAudit, loginError, renewsSession, request, RequestError, validStudentId } from '../src/api.ts'
 import { canMail, mailCounts, mailPollDelay, mailProgressPath, mailRequest, mailState, mailStatuses, mailSubmission,
   processedPercent, queueRequest, retainMailSelection, saveInterval, validInterval } from '../src/mail.ts'
-import { contestChanges, contestDraft, eligible, emptyFilters, filterOptions, filterRoster, importFields, parseCodes, participant, profile,
+import { batchOperations, contestChanges, contestDraft, eligible, emptyFilters, filterOptions, filterRoster, importFields, parseCodes, participant, profile,
   profileChanges, profileColumns, requiredField, selectMatching, statuses, summary, templateCsv, unclaimedCsv, windowStatus } from '../src/roster.ts'
 
-const people = Object.keys(statuses).map((status, id) => ({ id, status, email: status + '@example.com', claimedAt: null }))
+const people = Object.keys(statuses).map((status, id) => ({ id, status, email: status + '@example.com', claimedAt: null, hasAccount: true, hasPassword: true }))
 
 test('管理员登录原样提交账号密码，成功后再取会话和 CSRF', async t => {
   const credentials = { username: 'example', password: ' dummy ' }
@@ -171,9 +171,9 @@ test('领取限流和服务器错误仅显示固定提示', async t => {
   }
 })
 
-test('八列 CSV 模板只含表头并保留 UTF-8 BOM，后三列可省略', () => {
+test('八列 CSV 模板保留 UTF-8 BOM，仅前三列必填', () => {
   assert.equal(templateCsv, '\uFEFF姓名,学号,邮箱,账户,密码,类别,学院,考场号\r\n')
-  assert.deepEqual(Object.keys(importFields).filter(key => requiredField(key)), ['name', 'studentId', 'email', 'username', 'password'])
+  assert.deepEqual(Object.keys(importFields).filter(key => requiredField(key)), ['name', 'studentId', 'email'])
 })
 
 test('管理员上传只提交原文件与预览开关，保留浏览器生成的 multipart 边界', async t => {
@@ -204,14 +204,14 @@ test('编辑只提交变更的报名字段，支持清空选填项并保留学�
   const edited = { ...full, name: ' 选手乙 ', studentId: '00012', examRoom: '003', college: '  ',
     id: 3, username: 'hidden', password: 'hidden', status: 'claimed' }
   assert.deepEqual(profileChanges(edited, full), { name: '选手乙', studentId: '00012', examRoom: '003', college: '' })
-  assert.deepEqual(profileChanges({ ...full, studentId: ' 00123' }, full), { studentId: ' 00123' })
+  assert.deepEqual(profileChanges({ ...full, studentId: ' 00123' }, full), {})
 })
 
 test('名单与预览只呈现六项资料，额外字段不可搜索或随名单导出', () => {
-  const source = { ...full, username: 'hidden-account', password: 'hidden-value', id: 7, status: 'pending', claimedAt: null }
+  const source = { ...full, username: 'hidden-account', password: 'hidden-value', id: 7, status: 'pending', claimedAt: null, hasAccount: true, hasPassword: true, credentialVersion: 2 }
   assert.deepEqual(Object.values(profileColumns), ['姓名', '学号', '邮箱', '类别', '学院', '考场号'])
   assert.deepEqual(profile(source), full)
-  assert.deepEqual(participant(source), { ...full, id: 7, status: 'pending', claimedAt: null })
+  assert.deepEqual(participant(source), { ...full, id: 7, status: 'pending', claimedAt: null, hasAccount: true, hasPassword: true, credentialVersion: 2 })
   assert.deepEqual(filterRoster([source], { ...emptyFilters(), query: 'hidden' }), [])
   assert.equal(unclaimedCsv([source]), '\uFEFFemail\r\n"sample@example.com"\r\n')
 })
@@ -354,7 +354,7 @@ test('进度轮询携带现有会话、可中止且不延长空闲期限，手�
     assert.equal(init.signal, controller.signal)
     return Response.json(queue)
   })
-  assert.deepEqual(await request('/admin' + path, undefined, 'sample', false, controller.signal), queue)
+  assert.deepEqual(await request('/admin' + path, undefined, 'sample', undefined, controller.signal), queue)
 })
 
 test('邮件投递快照没有变化时支持 204，无需解析正文或重复查询', async t => {
@@ -389,7 +389,7 @@ test('投递和进度共用轮询，发送结束后只等待回执，队列空�
 })
 
 test('发码下载只接受成功的 CSV 响应', async t => {
-  const download = () => request('/admin/events/1/issue', { ids: [1] }, 'example', true)
+  const download = () => request('/admin/events/1/issue', { ids: [1] }, 'example', 'csv')
   const fetchStub = t.mock.method(globalThis, 'fetch', async () => Response.json({}))
   await assert.rejects(download(), RequestError)
   fetchStub.mock.mockImplementation(async () => new Response(null, { status: 204 }))
@@ -401,6 +401,7 @@ test('发码下载只接受成功的 CSV 响应', async t => {
 test('各状态分组只允许对应操作', () => {
   const permitted = action => people.filter(row => eligible({ ...row, studentId: '001' }, action)).map(row => row.status)
   assert.deepEqual(permitted('issue'), ['pending', 'revoked'])
+  assert.deepEqual(permitted('generate'), ['pending', 'revoked'])
   assert.deepEqual(permitted('reissue'), ['issued'])
   assert.deepEqual(permitted('revoke'), ['issued'])
   assert.deepEqual(permitted('export'), ['issued'])
@@ -543,11 +544,39 @@ test('赛事卡片按本次领取窗口状态显示，含开始时刻不含截�
   assert.equal(windowStatus(event, Date.parse(event.endsAt)), '已截止')
 })
 
-test('首签预览只允许所选邮箱及规范兑换码，兼容引号、换行及 BOM', () => {
+test('名单工具栏只提供全体选中者均可执行的批量操作', () => {
+  const ready = { ...people[0], studentId: '001' }
+  const missing = { ...ready, studentId: '002', hasPassword: false }
+  const issued = { ...people[1], studentId: '003' }
+  assert.deepEqual(batchOperations([]), [])
+  assert.deepEqual(batchOperations([ready]), ['generate', 'issue', 'delete'])
+  assert.deepEqual(batchOperations([ready, missing]), ['generate', 'delete'])
+  assert.deepEqual(batchOperations([ready, issued]), ['delete'])
+  assert.deepEqual(batchOperations([issued]), ['export', 'reissue', 'revoke', 'delete'])
+  assert.deepEqual(batchOperations([issued, { ...issued, studentId: '' }]), ['revoke', 'delete'])
+  const many = Array.from({ length: 5001 }, (_, id) => ({ ...ready, id, studentId: String(id) }))
+  assert.deepEqual(batchOperations(many), [])
+  assert.deepEqual(batchOperations(many.slice(0, 5000)), ['generate', 'issue', 'delete'])
+})
+
+test('混合名单可按账号密码筛选，缺一项不能签发', () => {
+  const list = ['empty', 'noPassword', 'noAccount', 'complete'].map((_, i) =>
+    participant({ ...full, id: i, hasAccount: !!(i & 1), hasPassword: !!(i & 2), status: 'pending' }))
+  for (const [i, credentials] of ['empty', 'noPassword', 'noAccount', 'complete'].entries()) {
+    assert.deepEqual(filterRoster(list, { ...emptyFilters(), credentials }), [list[i]])
+    assert.equal(eligible(list[i], 'issue'), i === 3)
+  }
+})
+
+test('首签预览按编号关联相同邮箱，兼容引号、换行及 BOM', () => {
   const code = 'C' + 'a'.repeat(43)
   const email = 'test@example.com'
   const contents = '\uFEFFemail,code\r\n"' + email + '",' + code + '\r\n'
-  assert.deepEqual(parseCodes(contents, [{ email }]), [{ email, code }])
+  const student = { id: 1, studentId: '003', email }
+  const second = { id: 2, studentId: '004', email }
+  assert.deepEqual(parseCodes(contents, [student]), [{ ...student, code }])
+  const another = 'C' + 'y'.repeat(43)
+  assert.deepEqual(parseCodes(contents + email + ',' + another, [student, second]), [{ ...student, code }, { ...second, code: another }])
   assert.throws(() => parseCodes(contents, [{ email: 'other@example.com' }]))
   assert.throws(() => parseCodes(contents.replace(code, 'bad'), [{ email }]))
   assert.throws(() => parseCodes(contents.replace('email,code', 'email,code,extra'), [{ email }]))

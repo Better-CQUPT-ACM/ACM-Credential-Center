@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, shallowRef } from 'vue'
 import { Check, Copy, Download } from '@lucide/vue'
-import { type AdminApi, RequestError, validStudentId } from './api'
-import { download, operations, parseCodes, type Contest, type Operation, type Participant } from './roster'
+import { type AdminApi, RequestError, TransferError, validStudentId } from './api'
+import { CodeFileError, download, operations, parseCodes, type Contest, type Operation, type Participant } from './roster'
 import Modal from './Modal.vue'
 
-const props = defineProps<{ mode: Operation; people: Participant[]; contest: Contest; api: AdminApi }>()
+const props = defineProps<{ mode: Exclude<Operation, 'generate'>; people: Participant[]; contest: Contest; api: AdminApi }>()
 const emit = defineEmits<{ close: []; complete: [message: string] }>()
 const busy = ref(false)
 const error = ref('')
@@ -14,7 +14,7 @@ const studentId = ref('')
 const count = props.people.length
 const filename = 'codes-' + props.contest.id + '.csv'
 const result = shallowRef<{ file: Blob; codes: ReturnType<typeof parseCodes> }>()
-const copied = ref('')
+const copied = ref<number>()
 let active = true
 onBeforeUnmount(() => {
   active = false
@@ -26,12 +26,17 @@ function close() {
   else emit('close')
 }
 
-async function copy(email: string, code: string) {
+async function copy(id: number, code: string) {
   error.value = ''
+  if (!navigator.clipboard) {
+    error.value = '当前环境无法访问剪贴板，请手动复制。'
+    return
+  }
   try {
     await navigator.clipboard.writeText(code)
-    copied.value = email
-  } catch {
+    copied.value = id
+  } catch (e) {
+    if (!(e instanceof DOMException && e.name === 'NotAllowedError')) throw e
     error.value = '无法访问剪贴板，请手动复制。'
   }
 }
@@ -43,7 +48,7 @@ async function confirm() {
   const path = '/events/' + props.contest.id + '/' + props.mode
   try {
     if (props.mode === 'student-id') {
-      if (!validStudentId(studentId.value)) {
+      if (!validStudentId(studentId.value.trim())) {
         error.value = '学号须为 1 至 64 个字符，不能包含空格或隐藏字符。'
         return
       }
@@ -56,22 +61,25 @@ async function confirm() {
       await props.api(path, body)
       emit('complete', props.mode === 'delete' ? '已删除 ' + count + ' 位选手。' : '已撤销 ' + count + ' 个兑换码。')
     } else {
-      const file = await props.api<Blob>(path, body, true)
+      const file = await props.api<Blob>(path, body, 'csv')
       if (!active) return
       if (props.mode === 'export') {
         download(file, filename)
         emit('complete', '已导出 ' + count + ' 个兑换码。')
         return
       }
-      try {
-        const codes = parseCodes(await file.text(), props.people)
-        if (active) result.value = { file, codes }
-      } catch {
-        if (active) emit('complete', '兑换码文件未通过校验，请核对刷新后的名单，选择已签发的选手重新导出。')
-      }
+      const csv = await file.text().catch(e => {
+        if (e instanceof DOMException && e.name === 'NotReadableError') throw new CodeFileError('无法读取兑换码文件')
+        throw e
+      })
+      if (active) result.value = { file, codes: parseCodes(csv, props.people) }
     }
   } catch (e) {
-    error.value = e instanceof RequestError ? e.message : '无法确认操作结果，请关闭窗口并刷新名单核对状态。'
+    if (e instanceof RequestError) error.value = e.message
+    else if (e instanceof TransferError) error.value = '无法确认操作结果，请关闭窗口并刷新名单核对状态。'
+    else if (e instanceof CodeFileError) {
+      if (active) emit('complete', e.message + '，请核对刷新后的名单，选择已签发的选手重新导出。')
+    } else throw e
   } finally {
     busy.value = false
   }
@@ -82,12 +90,12 @@ async function confirm() {
   <Modal v-if="result" title="兑换码已签发" class="codes-dialog" :busy="false" @close="close">
     <p>共 {{ count }} 个，关闭后仅可导出有效码。</p>
     <ul class="codes">
-      <li v-for="row in result.codes" :key="row.email">
-        <b>{{ row.email }}</b>
+      <li v-for="row in result.codes" :key="row.id">
+        <b>{{ row.studentId }} · {{ row.email }}</b>
         <div class="secret">
           <code>{{ row.code }}</code>
-          <button class="ghost" :aria-label="'复制 ' + row.email + ' 的兑换码'" @click="copy(row.email, row.code)">
-            <Check v-if="copied === row.email" /><Copy v-else />{{ copied === row.email ? '已复制' : '复制' }}
+          <button class="ghost" :aria-label="'复制 ' + row.studentId + ' 的兑换码'" @click="copy(row.id, row.code)">
+            <Check v-if="copied === row.id" /><Copy v-else />{{ copied === row.id ? '已复制' : '复制' }}
           </button>
         </div>
       </li>
@@ -99,7 +107,7 @@ async function confirm() {
     </div>
   </Modal>
   <Modal v-else :title="title" :busy="busy" @close="close">
-    <p>赛事「{{ contest.name }}」 · {{ count === 1 ? people[0].email : '已选 ' + count + ' 位选手' }}</p>
+    <p>赛事「{{ contest.name }}」 · {{ count === 1 ? [people[0].studentId, people[0].email].filter(Boolean).join(' · ') : '已选 ' + count + ' 位选手' }}</p>
     <template v-if="mode === 'student-id'">
       <label class="field">学号<input v-model="studentId" type="text" autocomplete="off" autocapitalize="none" :spellcheck="false"
         :disabled="busy" required /></label>

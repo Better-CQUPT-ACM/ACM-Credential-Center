@@ -1,17 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, Download, FileUp, Pencil, RefreshCw, Search, UserPlus } from '@lucide/vue'
+import { ArrowLeft, Pencil, RefreshCw, Search } from '@lucide/vue'
 import { type AdminApi, explain, RequestError } from './api'
 import { canMail, mailActions, mailBatchLimit, mailCounts, mailFilters, mailRequest, mailState, mailSubmission, retainMailSelection,
   saveInterval, validInterval,
   type MailAction, type MailPlan, type MailReport, type MailState, type QueueAction } from './mail'
 import Enrollment from './Enrollment.vue'
+import CredentialGenerator from './CredentialGenerator.vue'
+import CredentialExport from './CredentialExport.vue'
 import EventForm from './EventForm.vue'
 import MailQueue from './MailQueue.vue'
 import Modal from './Modal.vue'
 import RosterAction from './RosterAction.vue'
 import RosterTable from './RosterTable.vue'
-import { dateText, download, eligible, emptyFilters, filterOptions, filterRoster, operations, participant, selectMatching,
+import RosterToolbar from './RosterToolbar.vue'
+import { dateText, download, emptyFilters, filterOptions, filterRoster, participant, selectMatching,
   statuses, summary, unclaimedCsv, type Contest, type ContestDetails, type Operation, type Participant } from './roster'
 
 const props = defineProps<{ api: AdminApi; contest: Contest }>()
@@ -41,6 +44,7 @@ const selectAll = computed({
 })
 const enrollment = shallowRef<{ mode: 'file' | 'single'; person?: Participant }>()
 const action = shallowRef<{ mode: Operation; people: Participant[] }>()
+const exporting = ref(false)
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -237,8 +241,11 @@ function exportUnclaimed() {
   </section>
   <p v-if="error" class="error" role="alert">{{ error }}</p>
   <p v-if="notice" role="status">{{ notice }}</p>
-  <section v-if="tab === 'roster' || mail" class="card table-card">
-    <div class="stack toolbar">
+  <section v-if="tab === 'roster' || mail" class="card roster-card">
+    <RosterToolbar v-if="tab === 'roster'" v-model="filters" :options="options" :busy="busy" :chosen="chosen"
+      :total="rows.length" :matched="visible.length" :remaining="remaining" @clear="selected.clear()" @operate="operate"
+      @credentials="exporting = true" @unclaimed="exportUnclaimed" @enroll="enrollment = { mode: $event }" />
+    <div v-else class="stack toolbar">
       <div class="row spread">
         <div class="row">
           <label v-if="mail?.enabled !== false" class="row">
@@ -249,12 +256,7 @@ function exportUnclaimed() {
           <span v-else>匹配 {{ visible.length }} 人</span>
           <span class="muted">全场 {{ rows.length }} 人<template v-if="mail?.enabled !== false"> · 已选 {{ chosen.length }} 人</template></span>
         </div>
-        <div v-if="tab === 'roster'" class="row">
-          <button :disabled="busy || !remaining" @click="exportUnclaimed"><Download />导出未领取邮箱（{{ remaining }} 人）</button>
-          <button :disabled="busy" @click="enrollment = { mode: 'single' }"><UserPlus />添加选手</button>
-          <button class="primary" :disabled="busy" @click="enrollment = { mode: 'file' }"><FileUp />批量导入</button>
-        </div>
-        <div v-else-if="mail?.enabled" class="row">
+        <div v-if="mail?.enabled" class="row">
           <button v-for="(label, mode) in mailActions" :key="mode" :class="{ primary: mode === 'send' }"
             :disabled="busy || !chosen.length || chosen.length > mailBatchLimit || !chosen.every(row => canMail(mail!, row, mode))"
             @click="prepareMail(mode)">批量{{ label }}</button>
@@ -271,26 +273,27 @@ function exportUnclaimed() {
           <option v-for="value in option.values" :key="value" :value="value">{{ value }}</option>
         </select>
         <select v-model="filters.status" aria-label="筛选状态">
-          <option value="">{{ tab === 'mail' ? '兑换码状态' : '全部状态' }}</option>
+          <option value="">兑换码状态</option>
           <option value="unclaimed">未领取</option>
           <option v-for="(label, status) in statuses" :key="status" :value="status">{{ label }}</option>
         </select>
         <button :aria-expanded="more" @click="more = !more">{{ more ? '收起筛选' : '更多筛选' }}</button>
         <button v-if="Object.values(filters).some(value => value !== '')" class="ghost" @click="filters = emptyFilters()">清除筛选</button>
       </div>
-      <div v-if="tab === 'roster' && chosen.length" class="row end">
-        <button v-for="(label, mode) in operations" :key="mode"
-          :class="{ primary: mode === 'issue', danger: mode === 'delete' }"
-          :disabled="busy || !chosen.every(row => eligible(row, mode))" @click="operate(mode)">批量{{ label }}</button>
-      </div>
     </div>
-    <RosterTable v-if="visible.length" v-model="selected" :rows="visible" :busy="busy"
-      :mail="mail" @edit="enrollment = { mode: 'single', person: $event }" @operate="operate" @mail="prepareMail" />
+    <div v-if="visible.length" class="table-card">
+      <RosterTable v-model="selected" v-model:all="selectAll" :rows="visible" :busy="busy"
+        :mail="mail" @edit="enrollment = { mode: 'single', person: $event }" @operate="operate" @mail="prepareMail" />
+    </div>
     <p v-else class="empty">{{ busy ? '正在更新…' : rows.length ? '没有符合条件的选手' : '暂无选手' }}</p>
   </section>
   <Enrollment v-if="enrollment" v-bind="enrollment" :contest="contest" :api="api"
     @close="enrollment = undefined" @complete="filters = emptyFilters(); load($event)" />
-  <RosterAction v-if="action" v-bind="action" :contest="contest" :api="api"
+  <CredentialExport v-if="exporting" :contest="contest" :api="api" :rows="rows" :chosen="chosen"
+    @close="exporting = false" @complete="exporting = false; notice = $event" />
+  <CredentialGenerator v-if="action?.mode === 'generate'" :people="action.people" :contest="contest" :api="api"
+    @close="action = undefined" @complete="load" />
+  <RosterAction v-else-if="action" :mode="action.mode" :people="action.people" :contest="contest" :api="api"
     @close="action = undefined" @complete="load" />
   <EventForm v-if="editing" :api="api" :contest="contest" @close="editing = false" @saved="eventSaved" />
   <Modal v-if="pendingMail" :title="mailActions[pendingMail.action]" :busy="busy" @close="pendingMail = undefined">

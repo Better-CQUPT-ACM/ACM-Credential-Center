@@ -34,7 +34,7 @@ watch([() => props.mail, () => visible.value && !props.busy], ([state, polling],
   const { signal } = controller
   async function poll() {
     try {
-      const report = await props.api<MailReport | undefined>(path, undefined, false, signal)
+      const report = await props.api<MailReport | undefined>(path, undefined, undefined, signal)
       if (signal.aborted) return
       failed.value = false
       if (report) {

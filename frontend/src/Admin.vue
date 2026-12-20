@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { LockKeyhole, LogOut } from '@lucide/vue'
-import { adminSession, loginError, renewsSession, request, RequestError } from './api'
+import { adminSession, loginError, renewsSession, request, RequestError, type DownloadFormat } from './api'
 import ThemeMenu from './ThemeMenu.vue'
 import Events from './Events.vue'
 import Audit from './Audit.vue'
@@ -28,10 +28,10 @@ function refreshTimeout() {
   idleTimer = window.setTimeout(lock, 15 * 60_000)
 }
 
-async function admin<T>(path: string, body?: object, csv = false, signal?: AbortSignal) {
+async function admin<T>(path: string, body?: object, format?: DownloadFormat, signal?: AbortSignal) {
   const current = csrf.value
   try {
-    const data = await request<T>('/admin' + path, body, current, csv, signal)
+    const data = await request<T>('/admin' + path, body, current, format, signal)
     if (current !== csrf.value) throw new RequestError(401, '会话已切换，请重试。')
     if (renewsSession(path)) refreshTimeout()
     return data

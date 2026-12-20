@@ -50,11 +50,13 @@ export const profileColumns = {
   name: '姓名', studentId: '学号', email: '邮箱', category: '类别', college: '学院', examRoom: '考场号',
 }
 const profileKeys = Object.keys(profileColumns) as (keyof typeof profileColumns)[]
-const optionalKeys = ['category', 'college', 'examRoom'] as const
 
 export type Profile = Record<keyof typeof profileColumns, string>
 export interface Participant extends Profile {
   id: number
+  hasAccount: boolean
+  hasPassword: boolean
+  credentialVersion: number
   status: keyof typeof statuses
   claimedAt: string | null
 }
@@ -70,7 +72,7 @@ export const templateCsv = '\uFEFF' + importHeader + '\r\n'
 export function requiredField(key: string, original?: Profile) {
   // 旧名单可能缺少姓名或学号，允许单独修正其他字段。
   if (key === 'name' || key === 'studentId') return original?.[key] !== ''
-  return !optionalKeys.some(optional => optional === key)
+  return key === 'email'
 }
 
 // 列表和预览共用展示字段白名单。旧数据缺失的资料留空。
@@ -83,20 +85,26 @@ export function profile(row: Partial<Profile>): Profile {
 export function profileChanges(draft: Profile, original: Profile) {
   const changes: Partial<Profile> = {}
   for (const key of profileKeys) {
-    const value = key === 'studentId' ? draft[key] : draft[key].trim()
+    const value = draft[key].trim()
     if (value !== original[key]) changes[key] = value
   }
   return changes
 }
 
 export function participant(row: Participant): Participant {
-  return { ...profile(row), id: row.id, status: row.status, claimedAt: row.claimedAt }
+  const { id, status, claimedAt, hasAccount, hasPassword, credentialVersion } = row
+  return { ...profile(row), id, status, claimedAt, hasAccount, hasPassword, credentialVersion }
 }
 
-type Filters = Record<keyof Profile, string | null> & { query: string; status: string; mail: string }
+export const credentialStates = { empty: '均未填', noAccount: '缺账号', noPassword: '缺密码', complete: '已齐全' }
+export function credentialState({ hasAccount, hasPassword }: Participant) {
+  return hasAccount ? (hasPassword ? 'complete' : 'noPassword') : (hasPassword ? 'noAccount' : 'empty')
+}
+
+export type Filters = Record<keyof Profile, string | null> & { query: string; status: string; mail: string; credentials: string }
 
 export function emptyFilters(): Filters {
-  return { ...profile({}), query: '', status: '', mail: '' }
+  return { ...profile({}), query: '', status: '', mail: '', credentials: '' }
 }
 
 export function filterOptions(rows: Participant[]) {
@@ -111,6 +119,7 @@ export function filterOptions(rows: Participant[]) {
 export function filterRoster(rows: Participant[], filters: Filters, mail?: MailState) {
   const needle = filters.query.trim().toLowerCase()
   return rows.filter(row => (!filters.status || (filters.status === 'unclaimed' ? row.status !== 'claimed' : row.status === filters.status))
+    && (!filters.credentials || credentialState(row) === filters.credentials)
     && (!filters.mail || (mail?.rows.get(row.id)?.status ?? 'none') === filters.mail)
     && profileKeys.every(key => filters[key] === '' || (row[key] || null) === filters[key])
     && (!needle || profileKeys.some(key => row[key].toLowerCase().includes(needle))))
@@ -120,27 +129,39 @@ export function selectMatching(rows: Participant[], checked: boolean) {
   return new Set(checked ? rows.map(row => row.id) : [])
 }
 
-export const operations = { issue: '签发', export: '导出', reissue: '换码', revoke: '撤销', delete: '删除' }
+export const operations = { generate: '生成账号密码', issue: '签发', export: '导出兑换码', reissue: '换码', revoke: '撤销', delete: '删除' }
 export type Operation = keyof typeof operations | 'student-id'
 
-export function eligible({ status, studentId }: Participant, action: Operation) {
+export function eligible(row: Participant, action: Operation) {
+  const { status, studentId } = row
   if (action === 'delete') return true
   if (action === 'student-id') return !studentId && status !== 'claimed'
   if (action === 'revoke') return status === 'issued'
-  if (!studentId) return false
-  return action === 'issue' ? status === 'pending' || status === 'revoked' : status === 'issued'
+  const available = status === 'pending' || status === 'revoked'
+  if (action === 'generate') return available
+  if (!studentId || credentialState(row) !== 'complete') return false
+  return action === 'issue' ? available : status === 'issued'
 }
+
+export const rosterBatchLimit = 5000
+export function batchOperations(rows: Participant[]) {
+  const modes = Object.keys(operations) as (keyof typeof operations)[]
+  if (!rows.length || rows.length > rosterBatchLimit) return []
+  return modes.filter(mode => rows.every(row => eligible(row, mode)))
+}
+
+export class CodeFileError extends Error {}
 
 // 只解析服务端生成的两列发信文件，整批校验通过后才展示。
 export function parseCodes(csv: string, selected: Participant[]) {
   const [header, ...lines] = csv.replace(/^\uFEFF/, '').trimEnd().split(/\r?\n/)
-  if (header !== 'email,code' || lines.length !== selected.length) throw new Error('兑换码文件格式异常')
-  const emails = new Set(selected.map(row => row.email))
-  return lines.map(line => {
+  if (header !== 'email,code' || lines.length !== selected.length) throw new CodeFileError('兑换码文件格式异常')
+  // 后端按请求编号的顺序输出，允许不同学号共用邮箱。
+  return lines.map((line, i) => {
     const match = /^(?:"((?:[^"]|"")*)"|([^",]+)),(C[\w-]{43})$/.exec(line)
     const email = match?.[1]?.replaceAll('""', '"') ?? match?.[2]
-    if (!match || !email || !emails.delete(email)) throw new Error('兑换码与选手不匹配')
-    return { email, code: match[3] }
+    if (!match || !email || selected[i].email !== email) throw new CodeFileError('兑换码与选手不匹配')
+    return { id: selected[i].id, studentId: selected[i].studentId, email, code: match[3] }
   })
 }
 
