@@ -19,6 +19,9 @@ frontend/*
 !frontend/vite.config.ts
 !frontend/src/
 !frontend/src/**
+!frontend/public/
+!frontend/public/assets/
+!frontend/public/assets/mail-*.jpg
 **/*.[mM][dD]
 **/*.[mM][aA][rR][kK][dD][oO][wW][nN]
 **/.[eE][nN][vV]*
