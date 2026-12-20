@@ -24,6 +24,7 @@ export function validStudentId(value: string) {
 }
 
 export async function claimCredentials(studentId: string, code: string): Promise<ContestPass> {
+  studentId = studentId.trim()
   const invalid = new RequestError(400, '无法领取，请检查学号和兑换码或联系组委会')
   if (!validStudentId(studentId) || !code.trim()) throw invalid
   let status = 502

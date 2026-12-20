@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import '@fontsource-variable/atkinson-hyperlegible-next'
-import { nextTick, ref, shallowRef } from 'vue'
+import { computed, nextTick, ref, shallowRef } from 'vue'
 import { Check, ChevronDown, CircleHelp, ClipboardPaste, Copy, Eye, EyeOff, IdCard, KeyRound, LoaderCircle, ShieldCheck } from '@lucide/vue'
 import { claimCredentials, explain, type ContestPass } from './api'
 import ThemeMenu from './ThemeMenu.vue'
@@ -15,12 +15,32 @@ const credentials = shallowRef<ContestPass>()
 const showPassword = ref(true)
 const studentId = ref('')
 const code = ref('')
+const showCode = ref(false)
+const codeHasSpace = computed(() => /\s/u.test(code.value))
 const busy = ref(false)
 const error = ref('')
 const copied = ref<CopyField | ''>('')
 const saved = ref(false)
-const input = ref<HTMLInputElement>()
+const input = ref<HTMLInputElement | HTMLTextAreaElement>()
 const heading = ref<HTMLHeadingElement>()
+
+async function toggleCode() {
+  const field = input.value!
+  const focused = document.activeElement === field
+  const { selectionStart, selectionEnd } = field
+  showCode.value = !showCode.value
+  if (focused) {
+    await nextTick()
+    input.value?.focus({ preventScroll: true })
+    input.value?.setSelectionRange(selectionStart, selectionEnd)
+  }
+}
+
+function setCode(text: string) {
+  // 实际粘贴的换行保留为空格供核对，显示时的自动折行不写入兑换码。
+  code.value = text.replace(/\r\n?|\n/g, ' ')
+  error.value = ''
+}
 
 async function paste() {
   const target = input.value
@@ -29,14 +49,14 @@ async function paste() {
   const before = code.value
   let text: string | undefined
   try {
-    text = await navigator.clipboard.readText()
-  } catch {
-    // 不支持剪贴板读取的浏览器仍可手动粘贴。
+    text = await navigator.clipboard?.readText?.()
+  } catch (e) {
+    if (!(e instanceof DOMException && ['NotAllowedError', 'SecurityError', 'NotFoundError'].includes(e.name))) throw e
   }
   if (busy.value || target !== input.value || before !== code.value) return
   if (text == null) error.value = '无法访问剪贴板，请手动粘贴兑换码。'
   else if (!text.trim()) error.value = '剪贴板里没有文字，请先复制邮件中的兑换码。'
-  else code.value = text.trim()
+  else setCode(text)
   target.focus()
 }
 
@@ -47,6 +67,7 @@ async function claim() {
   try {
     credentials.value = await claimCredentials(studentId.value, code.value)
     studentId.value = code.value = ''
+    showCode.value = false
     await nextTick()
     heading.value?.focus()
   } catch (e) {
@@ -142,13 +163,27 @@ function clear() {
             </label>
             <div class="field">
               <label for="code">兑换码</label>
-              <div class="control">
+              <div class="control code-control">
                 <KeyRound aria-hidden="true" />
-                <input id="code" ref="input" v-model="code" type="password" required
+                <span v-if="showCode" class="code-size" aria-hidden="true">{{ code }}</span>
+                <component :is="showCode ? 'textarea' : 'input'" id="code" ref="input" :value="code" required
+                  v-bind="showCode ? { rows: 1 } : { type: 'password' }"
                   :disabled="busy" placeholder="输入邮件兑换码" autocomplete="off"
-                  :spellcheck="false" autocapitalize="none" @input="error = ''" />
-                <button type="button" class="ghost" :disabled="busy" @click="paste"><ClipboardPaste />粘贴</button>
+                  :aria-describedby="codeHasSpace ? 'code-space' : undefined"
+                  :spellcheck="false" autocapitalize="none" autocorrect="off" enterkeyhint="go"
+                  @input="setCode(($event.target as HTMLInputElement).value)"
+                  @keydown.enter.prevent="!$event.isComposing && input?.form?.requestSubmit()" />
+                <div class="code-actions">
+                  <button type="button" class="ghost" :disabled="busy" :aria-label="showCode ? '隐藏兑换码' : '显示兑换码'"
+                    @mousedown.prevent @click="toggleCode">
+                    <EyeOff v-if="showCode" /><Eye v-else />
+                  </button>
+                  <button type="button" class="ghost" :disabled="busy" aria-label="粘贴兑换码" @click="paste">
+                    <ClipboardPaste /><span>粘贴</span>
+                  </button>
+                </div>
               </div>
+              <small v-if="codeHasSpace" id="code-space" role="status">兑换码包含空格，请核对。</small>
             </div>
             <p v-if="error" class="error" role="alert">{{ error }}</p>
           </form>

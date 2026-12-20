@@ -105,7 +105,7 @@ test('锁定和普通限流只显示服务端提示，不附加等待时长', as
   assert.equal(fetch.mock.callCount(), messages.length)
 })
 
-test('学号与兑换码仅经同源 POST 请求体发送，保留前导零和大小写', async t => {
+test('学号与兑换码仅经同源 POST 请求体发送，去除首尾空白并保留前导零和大小写', async t => {
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     assert.equal(url, '/api/claim')
     assert.equal(init.method, 'POST')
@@ -117,13 +117,13 @@ test('学号与兑换码仅经同源 POST 请求体发送，保留前导零和�
     assert.deepEqual(JSON.parse(init.body), { studentId: '00Ab01', code: 'example' })
     return Response.json({ username: 'example', password: 'sample' })
   })
-  assert.deepEqual(await claimCredentials('00Ab01', 'example'), { username: 'example', password: 'sample' })
+  assert.deepEqual(await claimCredentials(' 00Ab01　', '　example '), { username: 'example', password: 'sample' })
   assert.equal(fetch.mock.callCount(), 1)
 })
 
-test('学号、兑换码缺失或错配的提示相同，空格和不可见字符不作自动修正', async t => {
+test('学号、兑换码缺失或错配的提示相同，不接受中间空格和不可见字符', async t => {
   t.mock.method(globalThis, 'fetch', async () => Response.json({ error: '错配' }, { status: 400 }))
-  for (const [id, code] of [['', 'test'], ['01', ''], ['01', '   '], [' 01', 'test'], ['01\u200B', 'test'], ['01', 'wrong']]) {
+  for (const [id, code] of [['', 'test'], ['01', ''], ['01', '   '], ['0 1', 'test'], ['01\u200B', 'test'], ['01', 'wrong']]) {
     await assert.rejects(claimCredentials(id, code), { status: 400, message: '无法领取，请检查学号和兑换码或联系组委会' })
   }
   assert.equal(fetch.mock.callCount(), 1)

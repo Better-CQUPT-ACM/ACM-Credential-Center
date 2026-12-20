@@ -129,9 +129,28 @@ h1 {
 .control input { padding-left: 43px; font-size: 16px; background: #fffefa }
 .control input::placeholder { color: #828d84; font-size: 14px }
 .control input:focus { border-color: var(--subtle) }
-#code { padding-right: 82px }
+.code-control { display: grid; grid-template-columns: minmax(0, 1fr) }
+.code-control > svg { top: 14px }
+#code, .code-size { grid-area: 1 / 1; padding-right: 116px }
+/* 用同一网格里的不可见文本撑开明文输入框，随内容和屏幕宽度一起换行。 */
+textarea#code, .code-size {
+  min-width: 0; min-height: 48px; padding-block: 11px; padding-left: 43px;
+  border: 1px solid #d6dacf; border-radius: 9px;
+  font: 500 16px/24px 'Atkinson Hyperlegible Next Variable', Consolas, monospace;
+  font-variant-numeric: slashed-zero; white-space: pre-wrap; word-break: break-all;
+}
+.code-size { visibility: hidden }
+textarea#code { align-self: stretch; resize: none; overflow: hidden; color: inherit; background: #fffefa }
+textarea#code:focus { outline: none; border-color: var(--subtle); box-shadow: 0 0 0 3px #0a75542e }
+#code::-ms-reveal { display: none }
+#code-space { color: #946016; font-size: 13px; font-weight: 500 }
 .ghost { padding-inline: 8px; font-size: 14px; color: #086249 }
-.control .ghost { position: absolute; right: 6px }
+.code-actions { position: absolute; top: 6px; right: 6px; display: flex }
+.code-actions button { min-width: 36px }
+@media (max-width: 420px) {
+  .code-actions span { display: none }
+  #code, .code-size { padding-right: 82px }
+}
 .primary {
   min-height: 42px;
   padding-inline: 18px;
