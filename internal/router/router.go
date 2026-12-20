@@ -21,7 +21,7 @@ func New(cfg *config.Config, s *service.Service) *gin.Engine {
 	if err := engine.SetTrustedProxies(nil); err != nil {
 		panic(err)
 	}
-	engine.Use(middleware.Security(cfg))
+	engine.Use(middleware.RequestLog, middleware.Security(cfg))
 	limits := new(middleware.Limiter)
 	h := &controller.Controller{Config: cfg, App: s, Limits: limits}
 	index := func(c *gin.Context) {

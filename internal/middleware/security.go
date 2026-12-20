@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"github.com/gin-gonic/gin"
+	"log"
 	"mime"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
+	"time"
 )
 
 func Fail(c *gin.Context, err error) {
@@ -40,6 +42,31 @@ func Fail(c *gin.Context, err error) {
 	}
 	c.Set("failure", reason)
 	c.AbortWithStatusJSON(code, gin.H{"error": message})
+}
+
+func RequestLog(c *gin.Context) {
+	start := time.Now()
+	c.Next()
+	path, status := c.FullPath(), c.Writer.Status()
+	reason := c.GetString("failure")
+	elapsed := time.Since(start).Round(time.Microsecond)
+	if path == "/api/claim" {
+		student := c.GetString("student")
+		if student == "" {
+			student = "（未提供有效学号）"
+		} else if reason != "" && service.LooksLikeCode(student) {
+			student = "（疑似误填兑换码，已隐藏）"
+		}
+		outcome := "成功"
+		if reason != "" {
+			outcome = "失败，原因：" + reason
+		}
+		log.Printf("[兑换] 学号 %s 兑换：%s · HTTP %d · %s", student, outcome, status, elapsed)
+		return
+	}
+	if reason != "" && strings.HasPrefix(path, "/api/") {
+		log.Printf("[请求] %s %s · HTTP %d · %s · %s", c.Request.Method, path, status, reason, elapsed)
+	}
 }
 
 func Security(cfg *config.Config) gin.HandlerFunc {

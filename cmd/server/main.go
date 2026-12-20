@@ -32,6 +32,8 @@ func run(args []string) error {
 	if len(args) > 1 || (len(args) == 1 && args[0] != "serve") {
 		return errors.New("命令可选 serve、hash-password")
 	}
+	log.SetOutput(os.Stdout)
+	log.Print("[启动] 正在启动比赛账号领取服务")
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -41,6 +43,7 @@ func run(args []string) error {
 		return err
 	}
 	defer db.Close()
+	log.Print("[启动] PostgreSQL 连接、表结构及密钥校验完成")
 	operator := cfg.Operator
 	if operator == nil {
 		log.Print("未配置有效的管理员账号和密码，管理登录已禁用")
@@ -55,9 +58,12 @@ func run(args []string) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		go app.RunMail(ctx)
+		log.Print("[邮件] 通知队列已启动")
+	} else {
+		log.Print("[邮件] 未配置发信服务，队列未启动")
 	}
 	srv := http.Server{Addr: cfg.Listen, Handler: router.New(cfg, app), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 25 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
-	log.Printf("领取服务 %s", cfg.Origin)
+	log.Printf("[启动] 领取服务 %s · 监听 %s", cfg.Origin, cfg.Listen)
 	return srv.ListenAndServe()
 }
 
