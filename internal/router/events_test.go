@@ -7,6 +7,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"gorm.io/gorm/clause"
 	"io"
 	"maps"
 	"mime/multipart"
@@ -28,12 +29,27 @@ func setupEvent(t *testing.T) *fixture {
 	t.Helper()
 	a := newTestApp(t)
 	f := &fixture{a, a.routes(), secure.Token(), secure.Token()}
-	_, err := a.db.Exec("INSERT INTO sessions VALUES($1,$2,$3,$4)", a.operator.SessionID(f.session), f.csrf, time.Now().UnixMilli(), time.Now().UnixMilli())
-	if err != nil {
-		t.Fatal(err)
-	}
+	now := time.Now().UnixMilli()
+	expectRows(t, a.db.Table("sessions").Create(map[string]any{
+		"digest": a.operator.SessionID(f.session), "csrf": f.csrf, "created": now, "seen": now,
+	}), 1)
 	status(t, f.admin("events", strings.NewReader(`{"name":"春季赛","startsAt":"2020-01-01T00:00:00Z","endsAt":"2080-01-01T00:00:00Z"}`), ""), 200)
 	return f
+}
+
+func (f *fixture) setWindow(t *testing.T, starts, ends int64) {
+	t.Helper()
+	expectRows(t, f.db.Table("events").Where(map[string]any{"id": 1}).Updates(map[string]any{"starts": starts, "ends": ends}), 1)
+}
+
+// Copy the first participant's ciphertext onto the second, keeping the original for verification or repair.
+func (f *fixture) substituteCiphertext(t *testing.T, table, column string) []byte {
+	t.Helper()
+	var sealed [][]byte
+	expectRows(t, f.db.Table(table).Where(map[string]any{"person_id": []int{1, 2}}).
+		Order(clause.OrderByColumn{Column: clause.Column{Name: "person_id"}}).Pluck(column, &sealed), 2)
+	expectRows(t, f.db.Table(table).Where(map[string]any{"person_id": 2}).Update(column, sealed[0]), 1)
+	return sealed[1]
 }
 
 func (f *fixture) admin(path string, body io.Reader, media string) *httptest.ResponseRecorder {
@@ -234,21 +250,13 @@ func TestAtomicClaim(t *testing.T) {
 	status(t, f.admin("events/1/reissue", strings.NewReader(`{"ids":[1]}`), ""), 400)
 	second := f.codes(t, "reissue", "2")[0][1]
 	status(t, f.redeem("00033", rows[1][1]), 400)
-	var sealed []byte
-	if err := f.db.QueryRow("SELECT sealed FROM credentials WHERE person_id=2").Scan(&sealed); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.db.Exec("UPDATE credentials SET sealed=(SELECT sealed FROM credentials WHERE person_id=1) WHERE person_id=2"); err != nil {
-		t.Fatal(err)
-	}
+	sealed := f.substituteCiphertext(t, "credentials", "sealed")
 	failed := f.redeem("00033", second)
 	status(t, failed, 500)
 	if failed.Body.String() != `{"error":"服务暂不可用，请稍后重试"}` {
 		t.Fatal("failed decryption exposed claim data")
 	}
-	if _, err := f.db.Exec("UPDATE credentials SET sealed=$1 WHERE person_id=2", sealed); err != nil {
-		t.Fatal(err)
-	}
+	expectRows(t, f.db.Table("credentials").Where(map[string]any{"person_id": 2}).Update("sealed", sealed), 1)
 	checkClaim(t, f.redeem("00033", second), "00987", "BBb2", "乙", "春季赛", "", "")
 }
 
@@ -313,8 +321,7 @@ func TestSessionLogoutDuringRequest(t *testing.T) {
 		status(t, f.admin("logout", nil, ""), 204)
 	}}
 	status(t, f.admin("events/1/issue", body, ""), 401)
-	var n int
-	if err := f.db.QueryRow("SELECT count(*) FROM claim_tokens").Scan(&n); err != nil || n != 0 {
+	if rowCount(t, f.db.Table("claim_tokens")) != 0 {
 		t.Fatal("revoked session issued codes")
 	}
 }
@@ -355,10 +362,8 @@ func TestImportValidation(t *testing.T) {
 	}
 	status(t, f.upload(t, "roster.csv", []byte(sheetCSV+"丙,00034,+bad@example.org,D,C\n"), "false"), 400)
 	status(t, f.upload(t, "roster.xlsx", workbook(t, `<c r="B2" t="s"><v>3</v></c>`), "false"), 200)
-	var id int64
-	if err := f.db.QueryRow("SELECT id FROM participants WHERE student_id='00032'").Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	code := f.codes(t, "issue", fmt.Sprint(id))[0][1]
+	var person struct{ ID int64 }
+	expectRows(t, f.db.Table("participants").Where(map[string]any{"student_id": "00032"}).Take(&person), 1)
+	code := f.codes(t, "issue", fmt.Sprint(person.ID))[0][1]
 	checkClaim(t, f.redeem("00032", code), "00123", " A1b ", "甲", "春季赛", "", "")
 }

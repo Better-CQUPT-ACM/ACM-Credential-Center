@@ -3,65 +3,79 @@ package repository
 import (
 	"acm/internal/model"
 	"acm/internal/secure"
-	"database/sql"
+	"errors"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const (
+	sessionLifetime = 3600000
+	sessionIdle     = 900000
 )
 
 func (s *Store) Login(key []byte) error {
 	return s.Transaction(func(t *Tx) error {
-		now := now()
-		if _, err := t.tx.Exec("DELETE FROM sessions WHERE created<=$1 OR seen<=$2", now-3600000, now-900000); err != nil {
+		at := now()
+		if err := t.tx.Where(clause.Or(clause.Lte{Column: "created", Value: at - sessionLifetime}, clause.Lte{Column: "seen", Value: at - sessionIdle})).Delete(&session{}).Error; err != nil {
 			return err
 		}
-		if _, err := t.tx.Exec("DELETE FROM sessions WHERE digest IN (SELECT digest FROM sessions ORDER BY seen DESC,digest OFFSET 39)"); err != nil {
+		old := t.tx.Model(&session{}).Select("digest").Order(descending("seen")).Order("digest").Offset(39)
+		if err := t.tx.Where(inQuery("digest", old)).Delete(&session{}).Error; err != nil {
 			return err
 		}
-		if _, err := t.tx.Exec("INSERT INTO sessions(digest,csrf,created,seen) VALUES($1,$2,$3,$4)", key, secure.Token(), now, now); err != nil {
+		if err := t.tx.Create(&session{Digest: key, CSRF: secure.Token(), Created: at, Seen: at}).Error; err != nil {
 			return err
 		}
 		return t.Audit("管理员登录", "管理端")
 	})
 }
+
 func (s *Store) Logout(key []byte) error {
 	return s.Transaction(func(t *Tx) error {
-		if _, err := t.tx.Exec("DELETE FROM sessions WHERE digest=$1", key); err != nil {
+		if err := t.tx.Where(clause.Eq{Column: "digest", Value: key}).Delete(&session{}).Error; err != nil {
 			return err
 		}
 		return t.Audit("退出登录", "管理端")
 	})
 }
 
-func (s *Store) Session(key []byte) (string, int64, error) {
-	var csrf string
-	var created int64
-	t := now()
-	if s.db.QueryRow("SELECT csrf,created FROM sessions WHERE digest=$1 AND created>$2 AND seen>$3", key, t-3600000, t-900000).Scan(&csrf, &created) != nil {
-		return "", 0, model.Unauthorized
+func validSession(db *gorm.DB, key []byte, lifetime int64) (session, error) {
+	var row session
+	err := db.Where(clause.Eq{Column: "digest", Value: key}).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return session{}, model.Unauthorized
 	}
-	return csrf, created, nil
-}
-func (s *Store) Touch(key []byte) error {
-	t := now()
-	result, err := s.db.Exec("UPDATE sessions SET seen=greatest(seen,$1) WHERE digest=$2 AND created>$3 AND seen>$4", t, key, t-3600000, t-900000)
 	if err != nil {
-		return err
+		return session{}, err
 	}
-	if n, _ := result.RowsAffected(); n != 1 {
-		return model.Unauthorized
+	at := now()
+	if row.Created <= at-lifetime || row.Seen <= at-sessionIdle {
+		return session{}, model.Unauthorized
 	}
-	return nil
+	return row, nil
 }
-func (s *Store) AdminWrite(key []byte, fn func(*Tx) error) error {
+
+func (s *Store) Session(key []byte) (string, int64, error) {
+	row, err := validSession(s.db, key, sessionLifetime)
+	return row.CSRF, row.Created, err
+}
+
+func (s *Store) Touch(key []byte) error {
 	return s.Transaction(func(t *Tx) error {
-		// Retain the session row lock until commit so logout and a protected
-		// write cannot pass each other after the final authorization check.
-		var created, seen int64
-		err := t.tx.QueryRow("SELECT created,seen FROM sessions WHERE digest=$1 FOR UPDATE", key).Scan(&created, &seen)
-		if err != nil && err != sql.ErrNoRows {
+		row, err := validSession(t.tx.Clauses(forUpdate), key, sessionLifetime)
+		if err != nil {
 			return err
 		}
-		cutoff := now() - 900000
-		if err == sql.ErrNoRows || created <= cutoff || seen <= cutoff {
-			return model.Unauthorized
+		return t.tx.Model(&row).Update("seen", max(row.Seen, now())).Error
+	})
+}
+
+func (s *Store) AdminWrite(key []byte, fn func(*Tx) error) error {
+	return s.Transaction(func(t *Tx) error {
+		// Keep the lock through commit so logout cannot pass the authorization check.
+		if _, err := validSession(t.tx.Clauses(forUpdate), key, sessionIdle); err != nil {
+			return err
 		}
 		return fn(t)
 	})

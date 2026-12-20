@@ -28,15 +28,20 @@ type EventChanges struct {
 
 type Participant struct {
 	Profile
-	ID        int64   `json:"id"`
-	Status    string  `json:"status"`
-	ClaimedAt *string `json:"claimedAt"`
+	CredentialVersion int     `json:"credentialVersion"`
+	HasAccount        bool    `json:"hasAccount"`
+	HasPassword       bool    `json:"hasPassword"`
+	ID                int64   `json:"id"`
+	Status            string  `json:"status"`
+	ClaimedAt         *string `json:"claimedAt"`
 }
 
 type LoginPair struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 }
+
+func (p LoginPair) Complete() bool { return p.Username != "" && p.Password != "" }
 
 type ClaimResult struct {
 	LoginPair

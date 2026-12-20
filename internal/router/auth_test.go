@@ -6,9 +6,10 @@ import (
 	"acm/internal/secure"
 	"acm/internal/service"
 	"acm/internal/testdb"
-	"database/sql"
 	"encoding/json"
 	"fmt"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,7 @@ import (
 const testPassword = "fixture only. 1234"
 
 type testApp struct {
-	db       *sql.DB
+	db       *gorm.DB
 	store    *repository.Store
 	operator *secure.Operator
 	cfg      *config.Config
@@ -32,14 +33,45 @@ type testApp struct {
 func newTestApp(t *testing.T) *testApp {
 	t.Helper()
 	dsn, db := testdb.New(t)
-	store, err := repository.Open(dsn, filepath.Join(t.TempDir(), "master.key"))
+	origin, _ := url.Parse(config.LocalOrigin)
+	cfg := &config.Config{Origin: origin, DatabaseURL: dsn, KeyFile: filepath.Join(t.TempDir(), "master.key")}
+	store, err := repository.Open(cfg.DatabaseURL, cfg.KeyFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { store.Close() })
-	origin, _ := url.Parse(config.LocalOrigin)
-	return &testApp{db, store, secure.ParseOperator("test", secure.EncodePassword([]byte(testPassword))), &config.Config{Origin: origin}}
+	a := &testApp{db, store, secure.ParseOperator("test", secure.EncodePassword([]byte(testPassword))), cfg}
+	t.Cleanup(func() { a.store.Close() })
+	return a
 }
+
+func expectRows(t *testing.T, result *gorm.DB, want int64) {
+	t.Helper()
+	if result.Error != nil {
+		t.Fatal(result.Error)
+	}
+	if result.RowsAffected != want {
+		t.Fatalf("got %d rows, want %d", result.RowsAffected, want)
+	}
+}
+
+func rowCount(t *testing.T, query *gorm.DB) int64 {
+	t.Helper()
+	var count int64
+	if err := query.Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func (f *fixture) sessionRow() *gorm.DB {
+	return f.db.Table("sessions").Where(clause.Eq{Column: "digest", Value: f.operator.SessionID(f.session)})
+}
+
+func (f *fixture) setSessionTimes(t *testing.T, created, seen int64) {
+	t.Helper()
+	expectRows(t, f.sessionRow().Updates(map[string]any{"created": created, "seen": seen}), 1)
+}
+
 func (a *testApp) routes() http.Handler {
 	return New(a.cfg, service.New(a.store, a.operator))
 }
@@ -122,9 +154,7 @@ func TestSessionExpiryAndPasswordChange(t *testing.T) {
 	f := adminSession(t, a, h)
 	now := time.Now().UnixMilli()
 	age := func(created, seen int64) {
-		if _, err := a.db.Exec("UPDATE sessions SET created=$1,seen=$2", now-created, now-seen); err != nil {
-			t.Fatal(err)
-		}
+		f.setSessionTimes(t, now-created, now-seen)
 	}
 	read := func(h http.Handler) *httptest.ResponseRecorder {
 		r := req("GET", "admin/session", nil)
@@ -158,23 +188,21 @@ func TestProgressDoesNotExtendSession(t *testing.T) {
 		return perform(f.h, r)
 	}
 	last := time.Now().Add(-14 * time.Minute).UnixMilli()
-	if _, err := f.db.Exec("UPDATE sessions SET created=$1,seen=$1", last); err != nil {
-		t.Fatal(err)
-	}
+	f.setSessionTimes(t, last, last)
 	status(t, poll(""), 200)
 	status(t, poll("?cursor="), 200)
 	status(t, poll(query), 204)
-	var seen int64
-	if err := f.db.QueryRow("SELECT seen FROM sessions").Scan(&seen); err != nil || seen != last {
+	var session struct{ Seen int64 }
+	expectRows(t, f.sessionRow().Take(&session), 1)
+	if session.Seen != last {
 		t.Fatal("background polling extended the idle timeout")
 	}
 	f.get(t, "events/1/mail")
-	if err := f.db.QueryRow("SELECT seen FROM sessions").Scan(&seen); err != nil || seen <= last {
+	expectRows(t, f.sessionRow().Take(&session), 1)
+	if session.Seen <= last {
 		t.Fatal("manual refresh did not touch the session")
 	}
-	if _, err := f.db.Exec("UPDATE sessions SET created=$1,seen=$1", last-120000); err != nil {
-		t.Fatal(err)
-	}
+	f.setSessionTimes(t, last-120000, last-120000)
 	status(t, poll(""), 401)
 	status(t, poll(query), 401)
 }

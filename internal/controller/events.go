@@ -3,6 +3,7 @@ package controller
 import (
 	"acm/internal/middleware"
 	"acm/internal/model"
+	"acm/internal/service"
 	"github.com/gin-gonic/gin"
 	"net/url"
 	"strconv"
@@ -99,12 +100,26 @@ func (h *Controller) Claim(c *gin.Context) {
 		Code      string `json:"code"`
 	}
 	if !decode(c, &form) {
-		middleware.Fail(c, model.InvalidClaim)
+		middleware.Fail(c, model.ClaimRejected("请求格式错误"))
 		return
 	}
+	form.StudentID = strings.TrimSpace(form.StudentID)
 	code := strings.TrimSpace(form.Code)
-	if len(code) == 44 && code[0] == 'C' && !h.Limits.AllowCode(code) {
+	validStudent := service.ValidStudentID(form.StudentID)
+	if validStudent {
+		c.Set("student", form.StudentID)
+	}
+	validCode := service.LooksLikeCode(code)
+	if validCode && !h.Limits.AllowCode(code) {
 		middleware.Fail(c, model.Limited)
+		return
+	}
+	if !validStudent {
+		middleware.Fail(c, model.ClaimRejected("学号为空或格式无效"))
+		return
+	}
+	if !validCode {
+		middleware.Fail(c, model.ClaimRejected("兑换码为空或格式无效"))
 		return
 	}
 	result, err := h.App.Claim(form.StudentID, code)

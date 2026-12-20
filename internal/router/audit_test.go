@@ -36,12 +36,12 @@ func TestAllAdminRoutesRequireSession(t *testing.T) {
 
 func TestAuditDateFilter(t *testing.T) {
 	f := setupEvent(t)
-	if _, err := f.db.Exec(`UPDATE audit_logs SET created=1000;
-		WITH RECURSIVE seq(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM seq WHERE n<205)
-		INSERT INTO audit_logs(action,target,result,created)
-		SELECT 'test','target','ok',n*1000 FROM seq`); err != nil {
-		t.Fatal(err)
+	expectRows(t, f.db.Table("audit_logs").Where(map[string]any{"id": 1}).Update("created", 1000), 1)
+	logs := make([]map[string]any, 204)
+	for i := range logs {
+		logs[i] = map[string]any{"action": "test", "target": "target", "result": "ok", "created": (i + 2) * 1000}
 	}
+	expectRows(t, f.db.Table("audit_logs").Create(&logs), int64(len(logs)))
 	status(t, perform(f.h, req("GET", "admin/audit?from=1000&to=3000", nil)), 401)
 	for _, tc := range []struct {
 		query       string
@@ -108,17 +108,14 @@ func TestDeleteAudits(t *testing.T) {
 	if json.Unmarshal([]byte(f.get(t, "audit")), &rows) != nil || len(rows) != 2 || rows[0].ID != 5 || rows[0].Target != "1 条" {
 		t.Fatal("stale ID reused")
 	}
-	if _, err := f.db.Exec("UPDATE sessions SET created=created-900001"); err != nil {
-		t.Fatal(err)
-	}
+	var session struct{ Created, Seen int64 }
+	expectRows(t, f.sessionRow().Take(&session), 1)
+	f.setSessionTimes(t, session.Created-900001, session.Seen)
 	status(t, remove("1"), 401)
-	if _, err := f.db.Exec("UPDATE sessions SET created=seen"); err != nil {
-		t.Fatal(err)
-	}
+	f.setSessionTimes(t, session.Seen, session.Seen)
 	body := &paused{Reader: strings.NewReader(`{"ids":[1]}`), onRead: func() { status(t, f.admin("logout", nil, ""), 204) }}
 	status(t, f.admin(path, body, ""), 401)
-	var count int
-	if err := f.db.QueryRow("SELECT count(*) FROM audit_logs WHERE id=1").Scan(&count); err != nil || count != 1 {
+	if rowCount(t, f.db.Table("audit_logs").Where(map[string]any{"id": 1})) != 1 {
 		t.Fatal("logged-out user deleted a record")
 	}
 }

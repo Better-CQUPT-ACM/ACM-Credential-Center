@@ -1,9 +1,12 @@
 package repository
 
 import (
+	"acm/internal/model"
 	"acm/internal/testdb"
 	"path/filepath"
 	"testing"
+
+	"gorm.io/gorm/clause"
 )
 
 func TestMailScheduleUpgrade(t *testing.T) {
@@ -20,19 +23,33 @@ func TestMailScheduleUpgrade(t *testing.T) {
 	}
 	open().Close()
 	// Simulate an event with a previous send and a pending job but no schedule.
-	if _, err := db.Exec(`INSERT INTO events(name,starts,ends) VALUES('legacy',0,9999999999999);
-		INSERT INTO participants(event_id,email,student_id) VALUES(1,'a@example.org','01'),(1,'b@example.org','02');
-		INSERT INTO credentials(person_id,event_id,account_tag,sealed) SELECT id,event_id,int8send(id),int8send(id) FROM participants;
-		INSERT INTO claim_tokens(person_id,digest,issued,sealed_code) SELECT id,int8send(id),1,int8send(id) FROM participants;
-		INSERT INTO mail_jobs(token_id,status,updated,sent) VALUES(1,'accepted',1234,1234),(2,'queued',1234,NULL)`); err != nil {
-		t.Fatal(err)
+	create := func(value any) {
+		t.Helper()
+		if err := db.Omit(clause.Associations).Create(value).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
+	create(&event{Name: "legacy", Ends: 9999999999999})
+	people := []participant{
+		{EventID: 1, Email: "a@example.org", StudentID: "01"},
+		{EventID: 1, Email: "b@example.org", StudentID: "02"},
+	}
+	create(&people)
+	for _, p := range people {
+		tag := []byte(p.StudentID)
+		create(&credential{PersonID: p.ID, EventID: p.EventID, AccountTag: tag, Sealed: tag})
+		create(&claimToken{PersonID: p.ID, Digest: tag, Issued: 1, SealedCode: tag})
+	}
+	create(&[]mailJob{
+		{TokenID: 1, Status: model.MailAccepted, Updated: 1234, Sent: new(int64(1234))},
+		{TokenID: 2, Status: model.MailQueued, Updated: 1234},
+	})
 	store := open()
-	var last int64
-	if err := db.QueryRow("SELECT last_attempt FROM mail_schedules WHERE event_id=1 AND interval_seconds=3").Scan(&last); err != nil || last != 1234 {
+	var schedule mailSchedule
+	if err := db.Take(&schedule, 1).Error; err != nil || schedule.IntervalSeconds != 3 || schedule.LastAttempt != 1234 {
 		t.Fatal("previous attempt not migrated")
 	}
-	if _, err := db.Exec("UPDATE mail_schedules SET interval_seconds=3600,last_attempt=$1", now()); err != nil {
+	if err := db.Model(&schedule).Updates(mailSchedule{IntervalSeconds: 3600, LastAttempt: now()}).Error; err != nil {
 		t.Fatal(err)
 	}
 	store.Close()
@@ -51,7 +68,7 @@ func TestMailScheduleUpgrade(t *testing.T) {
 	if err := store.Transaction(func(tx *Tx) error { _, err := tx.ControlMail(1, q.ID, "pause"); return err }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("UPDATE mail_schedules SET last_attempt=0"); err != nil {
+	if err := db.Model(&schedule).Update("last_attempt", 0).Error; err != nil {
 		t.Fatal(err)
 	}
 	store.Close()

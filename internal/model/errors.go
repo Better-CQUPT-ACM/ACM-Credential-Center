@@ -17,3 +17,11 @@ var (
 )
 
 const InvalidClaim = Invalid("无法领取，请检查学号和兑换码或联系组委会")
+
+// 具体原因仅供服务端日志使用。
+type ClaimRejected string
+
+func (ClaimRejected) Error() string { return InvalidClaim.Error() }
+
+var CorruptCredentials = errors.New("比赛凭据密文或格式校验失败")
+var CorruptCode = errors.New("兑换码密文校验失败")

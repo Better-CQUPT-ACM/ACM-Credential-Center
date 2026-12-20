@@ -5,6 +5,7 @@ import (
 	"acm/internal/model"
 	"acm/internal/service"
 	"errors"
+	"fmt"
 	"github.com/gin-gonic/gin"
 	"mime"
 	"net"
@@ -16,7 +17,11 @@ import (
 func Fail(c *gin.Context, err error) {
 	code, message := 500, "服务暂不可用，请稍后重试"
 	var invalid model.Invalid
+	var rejected model.ClaimRejected
+	var reason string
 	switch {
+	case errors.As(err, &rejected):
+		code, message, reason = 400, rejected.Error(), string(rejected)
 	case errors.As(err, &invalid):
 		code, message = 400, invalid.Error()
 	case err == model.Unauthorized || err == model.FailedLogin:
@@ -25,7 +30,15 @@ func Fail(c *gin.Context, err error) {
 		code, message = 403, err.Error()
 	case err == model.Limited || err == model.LoginLocked:
 		code, message = 429, err.Error()
+	case err == model.CorruptCredentials:
+		reason = err.Error()
+	default:
+		reason = fmt.Sprintf("内部错误（%T）", err)
 	}
+	if reason == "" {
+		reason = message
+	}
+	c.Set("failure", reason)
 	c.AbortWithStatusJSON(code, gin.H{"error": message})
 }
 
@@ -33,6 +46,7 @@ func Security(cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer func() {
 			if recover() != nil {
+				c.Set("failure", "服务处理异常")
 				c.Abort()
 				if !c.Writer.Written() {
 					c.AbortWithStatusJSON(500, gin.H{"error": "服务暂不可用，请稍后重试"})

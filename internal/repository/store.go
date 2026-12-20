@@ -7,41 +7,60 @@ import (
 	"crypto/cipher"
 	"crypto/hmac"
 	"database/sql"
-	_ "embed"
 	"errors"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
 )
 
-//go:embed schema.sql
-var schema string
+var forUpdate = clause.Locking{Strength: clause.LockingStrengthUpdate}
+
+// A slice keeps a subquery set-valued even when it is the only operand.
+func inQuery(column string, query *gorm.DB) clause.Eq {
+	return clause.Eq{Column: column, Value: []any{query}}
+}
+func descending(column string) clause.OrderByColumn {
+	return clause.OrderByColumn{Column: clause.Column{Name: column}, Desc: true}
+}
 
 type Store struct {
-	db             *sql.DB
+	db             *gorm.DB
 	seal, codeSeal cipher.AEAD
 	tagKey         []byte
 }
 type Tx struct {
-	tx    *sql.Tx
-	store *Store
+	tx             *gorm.DB
+	store          *Store
+	action, target string
 }
 
 func Open(databaseURL, keyFile string) (*Store, error) {
 	if databaseURL == "" {
 		return nil, errors.New("缺少 PostgreSQL 连接配置")
 	}
-	db, err := sql.Open("pgx", databaseURL)
+	db, err := gorm.Open(postgres.Open(databaseURL), &gorm.Config{
+		Logger:                 logger.Discard,
+		DisableAutomaticPing:   true,
+		SkipDefaultTransaction: true,
+	})
 	if err != nil {
 		return nil, errors.New("PostgreSQL 连接配置无效")
 	}
-	db.SetMaxOpenConns(16)
-	db.SetMaxIdleConns(4)
-	db.SetConnMaxIdleTime(5 * time.Minute)
+	pool, err := db.DB()
+	if err != nil {
+		return nil, errors.New("无法初始化 PostgreSQL 连接池")
+	}
+	pool.SetMaxOpenConns(16)
+	pool.SetMaxIdleConns(4)
+	pool.SetConnMaxIdleTime(5 * time.Minute)
 	key, err := initialize(db, keyFile)
 	if err != nil {
-		db.Close()
+		pool.Close()
 		return nil, err
 	}
 	makeCipher := func(label string) (cipher.AEAD, error) {
@@ -53,69 +72,71 @@ func Open(databaseURL, keyFile string) (*Store, error) {
 	}
 	seal, err := makeCipher("credentials")
 	if err != nil {
-		db.Close()
+		pool.Close()
 		return nil, err
 	}
 	codeSeal, err := makeCipher("claim-code-v1")
 	if err != nil {
-		db.Close()
+		pool.Close()
 		return nil, err
 	}
 	return &Store{db: db, seal: seal, codeSeal: codeSeal, tagKey: secure.MAC(key, "account")}, nil
 }
 
 // Never forward driver errors at startup: connection failures may contain the DSN.
-func initialize(db *sql.DB, keyFile string) ([]byte, error) {
+func initialize(db *gorm.DB, keyFile string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	tx, err := db.BeginTx(ctx, nil)
+	var key []byte
+	var keyErr error
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Existing installations serialize upgrades before inspecting any other table.
+		var saved keyCheck
+		if tx.Migrator().HasTable(&saved) {
+			err := tx.Clauses(forUpdate).Take(&saved, 1).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+		if err := migrate(tx); err != nil {
+			return err
+		}
+		first := saved.ID == 0
+		if first {
+			for _, table := range []any{&event{}, &auditLog{}, &session{}} {
+				var count int64
+				if err := tx.Model(table).Count(&count).Error; err != nil {
+					return err
+				}
+				if count != 0 {
+					keyErr = errors.New("已有数据缺少密钥校验记录，请恢复原记录")
+					return keyErr
+				}
+			}
+		}
+		key, keyErr = masterKey(keyFile, first)
+		if keyErr != nil {
+			return keyErr
+		}
+		check := secure.MAC(key, "key-check")
+		if first {
+			if err := tx.Create(&keyCheck{ID: 1, Digest: check}).Error; err != nil {
+				return err
+			}
+		} else if !hmac.Equal(check, saved.Digest) {
+			keyErr = errors.New("数据密钥不匹配")
+			return keyErr
+		}
+		if err := tx.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&session{}).Error; err != nil {
+			return err
+		}
+		return recoverMail(tx, 0)
+	})
+	if keyErr != nil {
+		return nil, keyErr
+	}
 	if err != nil {
-		return nil, errors.New("无法连接 PostgreSQL，请检查数据库地址、凭据和 TLS 配置")
-	}
-	defer tx.Rollback()
-	initError := errors.New("PostgreSQL 初始化失败，请检查数据库结构、权限和连接状态")
-	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('acm-init:' || current_schema()::text, 0))"); err != nil {
-		return nil, initError
-	}
-	if _, err := tx.ExecContext(ctx, schema); err != nil {
-		return nil, initError
-	}
-	var saved []byte
-	err = tx.QueryRowContext(ctx, "SELECT digest FROM key_check WHERE id=1").Scan(&saved)
-	if err != nil && err != sql.ErrNoRows {
-		return nil, initError
-	}
-	first := err == sql.ErrNoRows
-	if first {
-		var data bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM events) OR EXISTS(SELECT 1 FROM audit_logs) OR EXISTS(SELECT 1 FROM sessions)").Scan(&data); err != nil {
-			return nil, initError
-		}
-		if data {
-			return nil, errors.New("已有数据缺少密钥校验记录，请恢复原记录")
-		}
-	}
-	key, err := masterKey(keyFile, first)
-	if err != nil {
-		return nil, err
-	}
-	check := secure.MAC(key, "key-check")
-	if first {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO key_check(id,digest) VALUES(1,$1)", check); err != nil {
-			return nil, initError
-		}
-	} else if !hmac.Equal(check, saved) {
-		return nil, errors.New("数据密钥不匹配")
-	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions"); err != nil {
-		return nil, initError
-	}
-	// A send interrupted after dispatch may have reached the provider.
-	if err := recoverMail(tx, 0); err != nil {
-		return nil, initError
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, initError
+		return nil, errors.New("PostgreSQL 初始化失败，请检查数据库结构、权限和连接状态")
 	}
 	return key, nil
 }
@@ -145,28 +166,35 @@ func masterKey(keyFile string, first bool) ([]byte, error) {
 	return key, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
-func (s *Store) Transaction(fn func(*Tx) error) error {
-	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+func (s *Store) Close() error {
+	pool, err := s.db.DB()
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if err := fn(&Tx{tx: tx, store: s}); err != nil {
+	return pool.Close()
+}
+func (s *Store) Transaction(fn func(*Tx) error) error {
+	unit := &Tx{store: s}
+	err := s.db.Transaction(func(db *gorm.DB) error {
+		unit.tx = db
+		return fn(unit)
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if unit.action != "" {
+		log.Printf("[管理] %s · %s · 成功", unit.action, unit.target)
+	}
+	return nil
 }
 func now() int64               { return time.Now().UnixMilli() }
 func timestamp(t int64) string { return time.UnixMilli(t).UTC().Format(time.RFC3339Nano) }
 
-type executor interface {
-	Exec(string, ...any) (sql.Result, error)
+func audit(db *gorm.DB, action, target, result string) error {
+	return db.Create(&auditLog{Action: action, Target: target, Result: result, Created: now()}).Error
 }
-
-func audit(db executor, action, target, result string) error {
-	_, err := db.Exec("INSERT INTO audit_logs(action,target,result,created) VALUES($1,$2,$3,$4)", action, target, result, now())
-	return err
+func (s *Store) Failure(action, target string) { _ = audit(s.db, action, target, "失败") }
+func (t *Tx) Audit(action, target string) error {
+	t.action, t.target = action, target
+	return audit(t.tx, action, target, "成功")
 }
-func (s *Store) Failure(action, target string)  { _ = audit(s.db, action, target, "失败") }
-func (t *Tx) Audit(action, target string) error { return audit(t.tx, action, target, "成功") }

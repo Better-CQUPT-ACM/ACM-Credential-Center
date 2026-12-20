@@ -88,28 +88,21 @@ func (s *Service) writeRows(session model.Session, eid int64, headers []string, 
 		if err := tx.OpenEvent(eid); err != nil {
 			return err
 		}
-		emails, students, users := map[string]bool{}, map[string]bool{}, map[string]bool{}
+		students := make(map[string]bool, len(rows))
 		for i, row := range rows {
 			line := i + 2
 			profile, pair, err := parseParticipant(headers, row, line)
 			if err != nil {
 				return err
 			}
-			email := strings.ToLower(profile.Email)
-			hasEmail, hasStudent, hasName, err := tx.Duplicates(eid, profile, pair.Username)
+			hasStudent, err := tx.StudentTaken(eid, profile.StudentID)
 			if err != nil {
 				return err
-			}
-			if hasEmail || emails[email] {
-				return model.Invalid(fmt.Sprintf("第 %d 行邮箱重复", line))
 			}
 			if hasStudent || students[profile.StudentID] {
 				return model.Invalid(fmt.Sprintf("第 %d 行学号重复", line))
 			}
-			if hasName || users[pair.Username] {
-				return model.Invalid(fmt.Sprintf("第 %d 行账户重复", line))
-			}
-			emails[email], students[profile.StudentID], users[pair.Username] = true, true, true
+			students[profile.StudentID] = true
 			if preview {
 				if len(result.Rows) < 5 {
 					result.Rows = append(result.Rows, profile)
@@ -147,7 +140,7 @@ func parseHeaders(headers []string) ([]string, error) {
 		headers[i] = v
 		seen[v] = true
 	}
-	for _, v := range []string{"姓名", "学号", "邮箱", "账户", "密码"} {
+	for _, v := range []string{"姓名", "学号", "邮箱"} {
 		if !seen[v] {
 			return nil, model.Invalid("缺少必填列：" + v)
 		}
@@ -157,7 +150,7 @@ func parseHeaders(headers []string) ([]string, error) {
 
 const invalidStudentID = model.Invalid("学号须为 1 至 64 个字符，不能包含空白、控制或隐藏格式字符")
 
-func validStudentID(id string) bool {
+func ValidStudentID(id string) bool {
 	return id != "" && utf8.RuneCountInString(id) <= 64 && strings.IndexFunc(id, func(r rune) bool {
 		return unicode.IsSpace(r) || invalidNameRune(r) || r == utf8.RuneError
 	}) < 0
@@ -185,15 +178,19 @@ func parseParticipant(headers, row []string, line int) (model.Profile, model.Log
 }
 
 func participantField(name, value string) (string, error) {
-	optional := name == "类别" || name == "学院" || name == "考场号"
-	if len(value) > 1024 || strings.ContainsRune(value, 0) || !utf8.ValidString(value) || (!optional && strings.TrimSpace(value) == "") {
+	required := name == "姓名" || name == "学号" || name == "邮箱"
+	if len(value) > 1024 || strings.ContainsRune(value, 0) || !utf8.ValidString(value) || (required && strings.TrimSpace(value) == "") {
 		return "", model.Invalid(name + "为空、过长或编码错误")
 	}
-	if name == "学号" && !validStudentID(value) {
-		return "", invalidStudentID
+	if name == "账户" || name == "密码" {
+		if strings.TrimFunc(value, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' }) == "" {
+			return "", nil
+		}
+		return value, nil
 	}
-	if name != "账户" && name != "密码" && name != "学号" {
-		value = strings.TrimSpace(value)
+	value = strings.TrimSpace(value)
+	if name == "学号" && !ValidStudentID(value) {
+		return "", invalidStudentID
 	}
 	if name == "邮箱" {
 		parsed, err := mail.ParseAddress(value)

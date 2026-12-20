@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,8 +136,10 @@ func TestMailDelivery(t *testing.T) {
 	f.runMail(t, app)
 	first := f.waitMail(t, 1, "accepted")
 	second := f.waitMail(t, 2, "unknown")
-	var previous, spacing int64
-	if err := f.db.QueryRow("SELECT max(sent),max(sent)-min(sent) FROM mail_jobs").Scan(&previous, &spacing); err != nil || spacing < 3000 {
+	var sent []int64
+	expectRows(t, f.db.Table("mail_jobs").Pluck("sent", &sent), 2)
+	previous := slices.Max(sent)
+	if previous-slices.Min(sent) < 3000 {
 		t.Fatal("worker skipped the default per-event interval")
 	}
 	if !first.CanRefresh || second.CanRefresh {
@@ -172,8 +175,9 @@ func TestMailDelivery(t *testing.T) {
 	status(t, f.mailAction("resend", resend), 202)
 	status(t, f.mailAction("resend", resend), 400)
 	retried := f.waitMail(t, 2, "unknown")
-	var resent int64
-	if err := f.db.QueryRow("SELECT sent FROM mail_jobs WHERE id=$1", *retried.JobID).Scan(&resent); err != nil || resent-previous < 3000 {
+	var retriedJob struct{ Sent int64 }
+	expectRows(t, f.db.Table("mail_jobs").Where(map[string]any{"id": *retried.JobID}).Take(&retriedJob), 1)
+	if retriedJob.Sent-previous < 3000 {
 		t.Fatal("explicit resend bypassed the event interval")
 	}
 	if *retried.JobID == *second.JobID || (<-provider.sent).Code != issued[1][1] {
@@ -273,9 +277,9 @@ func TestMailInterval(t *testing.T) {
 	take(1)
 	take(3) // B runs while A's older queued job is cooling down.
 	take(0)
-	if _, err := f.db.Exec("UPDATE mail_schedules SET last_attempt=last_attempt-5000 WHERE event_id=1"); err != nil {
-		t.Fatal(err)
-	}
+	var schedule struct{ LastAttempt int64 }
+	expectRows(t, f.db.Table("mail_schedules").Where(map[string]any{"event_id": 1}).Take(&schedule), 1)
+	expectRows(t, f.db.Table("mail_schedules").Where(map[string]any{"event_id": 1}).Update("last_attempt", schedule.LastAttempt-5000), 1)
 	take(0)
 	status(t, set(`{"seconds":1}`), 200)
 	take(2)
@@ -395,20 +399,18 @@ func TestMailRotationAndRecovery(t *testing.T) {
 	f.runMail(t, app)
 	f.waitMail(t, 1, "accepted") // Obsolete queued jobs must not consume an hour each.
 	f.waitMail(t, 2, "cancelled")
-	var count int
-	if err := f.db.QueryRow("SELECT count(*) FROM mail_jobs WHERE status='cancelled'").Scan(&count); err != nil || count != 2 {
+	if rowCount(t, f.db.Table("mail_jobs").Where(map[string]any{"status": "cancelled"})) != 2 {
 		t.Fatal("stale code dispatched")
 	}
 	if q := f.progress(t); q.Total != 3 || q.Cancelled != 2 || q.Processed != 1 {
 		t.Fatal("stale tasks counted as attempts")
 	}
-	if _, err := f.db.Exec("UPDATE mail_jobs SET status='sending',updated=0 WHERE status='cancelled'"); err != nil {
-		t.Fatal(err)
-	}
+	expectRows(t, f.db.Table("mail_jobs").Where(map[string]any{"status": "cancelled"}).
+		Updates(map[string]any{"status": "sending", "updated": 0}), 2)
 	if err := f.store.RecoverMail(); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.db.QueryRow("SELECT count(*) FROM mail_jobs WHERE status='unknown'").Scan(&count); err != nil || count != 2 {
+	if rowCount(t, f.db.Table("mail_jobs").Where(map[string]any{"status": "unknown"})) != 2 {
 		t.Fatal("ambiguous dispatch could be retried")
 	}
 }

@@ -7,7 +7,6 @@
 !internal/
 !internal/*/
 !internal/*/*.go
-!internal/repository/schema.sql
 internal/testdb/
 **/*_test.go
 !frontend/

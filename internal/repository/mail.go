@@ -2,70 +2,98 @@ package repository
 
 import (
 	"acm/internal/model"
-	"database/sql"
+	"errors"
 	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const mailLookback = int64(30 * 24 * time.Hour / time.Millisecond)
+const mailChanged = model.Invalid("所选记录不符合条件或状态已变化，请刷新后重试")
+const queueChanged = model.Invalid("邮件队列已变化，请刷新后重试")
 
-// Total and processed count attempts, even if a later resend supersedes a
-// result. Derive cancellations from the remaining jobs so expiry, rotation
-// and cascading participant deletes never leave phantom work in the queue.
-const mailProgress = `SELECT s.queue_id,s.queue_total,s.processed,
- s.paused AND pending.queued>0 AS paused,pending.queued,pending.sending,
- s.queue_total-s.processed-pending.queued-pending.sending AS cancelled
- FROM mail_schedules s CROSS JOIN LATERAL (
-   SELECT count(*) FILTER(WHERE j.status='queued') AS queued,
-          count(*) FILTER(WHERE j.status='sending') AS sending
-   FROM participants p JOIN claim_tokens c ON c.person_id=p.id
-   JOIN mail_jobs j ON j.token_id=c.id
-   WHERE p.event_id=s.event_id AND j.status IN ('queued','sending')
- ) pending WHERE s.event_id=$1`
+var mailSkip = clause.Locking{Strength: clause.LockingStrengthUpdate, Options: clause.LockingOptionsSkipLocked}
 
-func readQueue(row *sql.Row) (model.MailQueue, error) {
+func eventParticipants(db *gorm.DB, eid int64) *gorm.DB {
+	return db.Model(&participant{}).Where(&participant{EventID: eid})
+}
+
+func eventTokens(db *gorm.DB, eid int64) *gorm.DB {
+	return db.Model(&claimToken{}).Where(inQuery("person_id", eventParticipants(db, eid).Select("id")))
+}
+
+func eligibleTokens(db *gorm.DB, eid int64) *gorm.DB {
+	people := eventParticipants(db, eid).Select("id").Not(map[string]any{"student_id": ""})
+	return db.Model(&claimToken{}).Where(inQuery("person_id", people)).
+		Where(map[string]any{"claimed": nil, "revoked": nil}).Not(map[string]any{"sealed_code": nil})
+}
+
+func eventJobs(db *gorm.DB, eid int64, status string) *gorm.DB {
+	return db.Model(&mailJob{}).Where(&mailJob{Status: status}).
+		Where(inQuery("token_id", eventTokens(db, eid).Select("id")))
+}
+
+// A token may have been revoked or its participant deleted after enqueueing.
+// Count only jobs still pending, retaining completed attempts across resends.
+func readQueue(db *gorm.DB, eid int64) (model.MailQueue, mailSchedule, error) {
 	var q model.MailQueue
-	err := row.Scan(&q.ID, &q.Total, &q.Processed, &q.Paused, &q.Queued, &q.Sending, &q.Cancelled)
-	if err == sql.ErrNoRows {
-		return q, model.Invalid("赛事不存在")
+	var schedule mailSchedule
+	err := db.InnerJoins("Event").Where(&mailSchedule{EventID: eid}).Take(&schedule).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return q, schedule, model.Invalid("赛事不存在")
 	}
-	return q, err
+	if err != nil {
+		return q, schedule, err
+	}
+	q.ID, q.Total, q.Processed = schedule.QueueID, schedule.QueueTotal, schedule.Processed
+	var queued, sending int64
+	if err := eventJobs(db, eid, model.MailQueued).Count(&queued).Error; err != nil {
+		return q, schedule, err
+	}
+	if err := eventJobs(db, eid, model.MailSending).Count(&sending).Error; err != nil {
+		return q, schedule, err
+	}
+	q.Queued, q.Sending = int(queued), int(sending)
+	q.Paused = schedule.Paused && q.Queued > 0
+	q.Cancelled = q.Total - q.Processed - q.Queued - q.Sending
+	return q, schedule, nil
 }
 
 func (s *Store) MailProgress(eid int64) (model.MailQueue, error) {
-	return readQueue(s.db.QueryRow(mailProgress, eid))
+	var q model.MailQueue
+	err := s.snapshot(func(db *gorm.DB) error {
+		var err error
+		q, _, err = readQueue(db, eid)
+		return err
+	})
+	return q, err
 }
 
-// Called under the event lock. Changing the membership or pausing/resuming
-// invalidates prior confirmations, while normal delivery keeps the version.
+// Administrative callers hold the event lock before changing membership or control state.
 func (t *Tx) saveQueue(eid int64, q model.MailQueue) error {
-	_, err := t.tx.Exec(`UPDATE mail_schedules SET queue_id=nextval('mail_queue_version'),
-		queue_total=$1,processed=$2,paused=$3 WHERE event_id=$4`, q.Total, q.Processed, q.Paused, eid)
-	return err
+	version, err := nextQueueID(t.tx)
+	if err != nil {
+		return err
+	}
+	return t.tx.Model(&mailSchedule{EventID: eid}).Updates(map[string]any{
+		"queue_id": version, "queue_total": q.Total, "processed": q.Processed, "paused": q.Paused,
+	}).Error
 }
 
 func (t *Tx) ControlMail(eid, version int64, action string) (int, error) {
 	if _, err := t.lockEvent(eid); err != nil {
 		return 0, err
 	}
-	q, err := readQueue(t.tx.QueryRow(mailProgress, eid))
+	q, _, err := readQueue(t.tx, eid)
 	if err != nil {
 		return 0, err
 	}
 	if version != q.ID || q.Queued == 0 || action == "pause" && q.Paused || action == "resume" && !q.Paused {
-		return 0, model.Invalid("邮件队列已变化，请刷新后重试")
+		return 0, queueChanged
 	}
 	if action == "cancel" {
-		// Unsent first notices can be selected again. A cancelled resend keeps
-		// the earlier receipt but its new job ID prevents replaying an old request.
-		_, err = t.tx.Exec(`WITH pending AS (
-			SELECT j.id,j.previous_status FROM participants p JOIN claim_tokens c ON c.person_id=p.id
-			JOIN mail_jobs j ON j.token_id=c.id WHERE p.event_id=$1 AND j.status='queued' FOR UPDATE OF j
-		), removed AS (
-			DELETE FROM mail_jobs j USING pending p WHERE j.id=p.id AND p.previous_status='unsent'
-		) UPDATE mail_jobs j SET status=coalesce(p.previous_status,'unknown'),
-			updated=coalesce(j.previous_updated,$2),previous_status=NULL,previous_updated=NULL
-			FROM pending p WHERE j.id=p.id AND p.previous_status IS DISTINCT FROM 'unsent'`, eid, now())
-		if err != nil {
+		if err := cancelJobs(t.tx, eventJobs(t.tx, eid, model.MailQueued), true); err != nil {
 			return 0, err
 		}
 	}
@@ -74,234 +102,424 @@ func (t *Tx) ControlMail(eid, version int64, action string) (int, error) {
 }
 
 func (t *Tx) SetMailInterval(eid int64, seconds int) error {
-	result, err := t.tx.Exec("UPDATE mail_schedules SET interval_seconds=$1 WHERE event_id=$2", seconds, eid)
-	if err != nil {
-		return err
+	result := t.tx.Model(&mailSchedule{EventID: eid}).Update("interval_seconds", seconds)
+	if result.Error != nil {
+		return result.Error
 	}
-	if n, _ := result.RowsAffected(); n != 1 {
+	if result.RowsAffected != 1 {
 		return model.Invalid("赛事不存在")
 	}
 	return nil
 }
 
-// Invalidate stale send/resend confirmations without disturbing a reserved job.
-// Pending jobs read the current address at dispatch. Cancelled resends may
-// restore a receipt that belongs to the previous address.
+// Changing address invalidates outstanding send/resend confirmations. An
+// already reserved job keeps its ID and reads the new recipient at dispatch.
 func (t *Tx) changeRecipient(eid, pid int64) error {
-	_, err := t.tx.Exec(`WITH active AS (
-		SELECT id FROM claim_tokens WHERE person_id=$1 AND revoked IS NULL
-	), changed AS (
-		UPDATE mail_schedules SET queue_id=nextval('mail_queue_version')
-		WHERE event_id=$2 AND EXISTS (SELECT FROM active)
-	), completed AS (
-		UPDATE mail_jobs SET id=DEFAULT,previous_recipient=true,next_check=NULL
-		WHERE token_id IN (SELECT id FROM active) AND status NOT IN ('queued','sending')
-	) UPDATE mail_jobs SET previous_recipient=true,next_check=NULL
-		WHERE token_id IN (SELECT id FROM active) AND status IN ('queued','sending')
-		AND previous_status IS DISTINCT FROM 'unsent'`, pid, eid)
-	return err
+	var token claimToken
+	result := t.tx.Select("id").Where(map[string]any{"person_id": pid, "revoked": nil}).Find(&token)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return result.Error
+	}
+	version, err := nextQueueID(t.tx)
+	if err != nil {
+		return err
+	}
+	if err = t.tx.Model(&mailSchedule{EventID: eid}).Update("queue_id", version).Error; err != nil {
+		return err
+	}
+	var job mailJob
+	result = t.tx.Clauses(forUpdate).Where(&mailJob{TokenID: token.ID}).Find(&job)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return result.Error
+	}
+	if job.Status == model.MailQueued || job.Status == model.MailSending {
+		if job.PreviousStatus != nil && *job.PreviousStatus == "unsent" {
+			return nil
+		}
+		return t.tx.Model(&job).Updates(map[string]any{"previous_recipient": true, "next_check": nil}).Error
+	}
+	if err := t.tx.Delete(&job).Error; err != nil {
+		return err
+	}
+	job.ID, job.PreviousRecipient, job.NextCheck = 0, true, nil
+	return t.tx.Omit(clause.Associations).Create(&job).Error
 }
 
 func (s *Store) MailStatuses(eid int64) (model.MailOverview, error) {
-	result := model.MailOverview{Rows: []model.MailStatus{}}
-	at := now()
-	rows, err := s.db.Query(`WITH queue AS (`+mailProgress+`)
- SELECT queue.*,s.interval_seconds,coalesce(p.id,0),t.id,j.id,
- CASE WHEN j.previous_recipient AND j.status IN ('accepted','delivered','failed','unknown')
-      THEN 'previous_address' ELSE coalesce(j.status,'unsent') END,j.updated,
- t.id IS NOT NULL AND t.claimed IS NULL AND t.sealed_code IS NOT NULL AND p.student_id<>'' AND e.ends>$2,
- coalesce(j.status='accepted' AND NOT j.previous_recipient AND j.message_id IS NOT NULL AND j.sent>$3 AND j.next_check IS DISTINCT FROM 0,false),
- coalesce(j.status='accepted' AND j.message_id IS NOT NULL AND j.sent>$3 AND j.next_check IS NOT NULL,false)
- FROM queue CROSS JOIN events e JOIN mail_schedules s ON s.event_id=e.id
- LEFT JOIN participants p ON p.event_id=e.id
- LEFT JOIN claim_tokens t ON t.person_id=p.id AND t.revoked IS NULL
- LEFT JOIN mail_jobs j ON j.token_id=t.id WHERE e.id=$1 ORDER BY p.id`, eid, at, at-mailLookback)
-	if err != nil {
-		return result, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var row model.MailStatus
-		var updated sql.NullInt64
-		var pending bool
-		q := &result.Queue
-		if err := rows.Scan(&q.ID, &q.Total, &q.Processed, &q.Paused, &q.Queued, &q.Sending, &q.Cancelled,
-			&result.MailIntervalSeconds, &row.ID, &row.TokenID, &row.JobID, &row.Status, &updated,
-			&row.Eligible, &row.CanRefresh, &pending); err != nil {
-			return result, err
+	var result model.MailOverview
+	// Read queue counters and individual jobs from the same committed snapshot.
+	err := s.snapshot(func(db *gorm.DB) error {
+		q, schedule, err := readQueue(db, eid)
+		if err != nil {
+			return err
 		}
-		if row.ID == 0 {
-			continue
-		} // Empty roster still returns the event interval.
-		if updated.Valid {
-			value := timestamp(updated.Int64)
-			row.UpdatedAt = &value
+		result.Queue, result.MailIntervalSeconds = q, schedule.IntervalSeconds
+		var people []participant
+		if err := eventParticipants(db, eid).Select("id", "student_id").Order("id").Find(&people).Error; err != nil {
+			return err
 		}
-		result.PendingChecks = result.PendingChecks || pending
-		result.Rows = append(result.Rows, row)
-	}
-	if rows.Err() == nil && result.MailIntervalSeconds == 0 {
-		return result, model.Invalid("赛事不存在")
-	}
-	return result, rows.Err()
+		var tokens []claimToken
+		active := eventTokens(db, eid).Where(map[string]any{"revoked": nil}).Session(&gorm.Session{})
+		if err := active.Select("id", "person_id", "claimed", "sealed_code").Find(&tokens).Error; err != nil {
+			return err
+		}
+		byPerson := make(map[int64]claimToken, len(tokens))
+		for _, token := range tokens {
+			byPerson[token.PersonID] = token
+		}
+		var jobs []mailJob
+		if err := db.Where(inQuery("token_id", active.Select("id"))).Find(&jobs).Error; err != nil {
+			return err
+		}
+		byToken := make(map[int64]mailJob, len(jobs))
+		for _, job := range jobs {
+			byToken[job.TokenID] = job
+		}
+		at := now()
+		result.Rows = make([]model.MailStatus, len(people))
+		for i, p := range people {
+			row := &result.Rows[i]
+			row.ID, row.Status = p.ID, "unsent"
+			token, ok := byPerson[p.ID]
+			if !ok {
+				continue
+			}
+			row.TokenID = &token.ID
+			row.Eligible = token.Claimed == nil && token.SealedCode != nil && p.StudentID != "" && schedule.Event.Ends > at
+			job, ok := byToken[token.ID]
+			if !ok {
+				continue
+			}
+			row.JobID, row.Status, row.UpdatedAt = &job.ID, job.Status, new(timestamp(job.Updated))
+			if job.PreviousRecipient && resendable(job.Status) {
+				row.Status = "previous_address"
+			}
+			if job.Status == model.MailAccepted && job.MessageID != nil && job.Sent != nil && *job.Sent > at-mailLookback {
+				row.CanRefresh = !job.PreviousRecipient && (job.NextCheck == nil || *job.NextCheck != 0)
+				result.PendingChecks = result.PendingChecks || job.NextCheck != nil
+			}
+		}
+		return nil
+	})
+	return result, err
 }
 
-// Binding the job to a specific token prevents queued work from picking up
-// a replacement code. Both initial delivery and resend compare old state.
+func resendable(status string) bool {
+	return status == model.MailAccepted || status == model.MailFailed || status == model.MailUnknown || status == model.MailDelivered
+}
+
+// IDs are paired with the confirmed token or job versions before ordering by
+// token ID. This keeps lock acquisition and FIFO order independent of the UI.
 func (t *Tx) QueueMail(eid, version int64, action string, ids, versions []int64) error {
 	end, err := t.lockEvent(eid)
 	if err != nil {
 		return err
 	}
 	at := now()
-	var result sql.Result
 	if action == "refresh" {
-		result, err = t.tx.Exec(`UPDATE mail_jobs j SET next_check=0
-   FROM participants p JOIN claim_tokens c ON c.person_id=p.id
-   WHERE j.token_id=c.id AND p.event_id=$1 AND p.id=ANY($2::bigint[]) AND c.revoked IS NULL
-   AND j.status='accepted' AND NOT j.previous_recipient AND j.message_id IS NOT NULL AND j.sent>$3 AND j.next_check IS DISTINCT FROM 0`, eid, ids, at-mailLookback)
-	} else {
-		if at >= end {
-			return model.Invalid("领取已截止")
+		tokens := eventTokens(t.tx, eid).Select("id").Where(map[string]any{"person_id": ids, "revoked": nil})
+		result := t.tx.Model(&mailJob{}).Where(inQuery("token_id", tokens)).
+			Where(map[string]any{"status": model.MailAccepted, "previous_recipient": false}).
+			Not(map[string]any{"message_id": nil}).Where(clause.Gt{Column: "sent", Value: at - mailLookback}).
+			Where(clause.Or(clause.Eq{Column: "next_check", Value: nil}, clause.Neq{Column: "next_check", Value: 0})).Update("next_check", 0)
+		if result.Error != nil {
+			return result.Error
 		}
-		q, readErr := readQueue(t.tx.QueryRow(mailProgress, eid))
-		if readErr != nil {
-			return readErr
+		if result.RowsAffected != int64(len(ids)) {
+			return mailChanged
 		}
-		if action == "send" && version != q.ID {
-			return model.Invalid("邮件队列已变化，请刷新后重试")
-		}
-		if q.Queued+q.Sending == 0 {
-			q = model.MailQueue{}
-		}
-		q.Total += len(ids)
-		if err := t.saveQueue(eid, q); err != nil {
-			return err
-		}
-		const selected = `WITH selected AS (
-   SELECT c.id AS token_id, r.version
-   FROM unnest($1::bigint[],$2::bigint[]) r(pid,version)
-   JOIN participants p ON p.id=r.pid JOIN claim_tokens c ON c.person_id=p.id
-   WHERE p.event_id=$3 AND p.student_id<>'' AND c.claimed IS NULL AND c.revoked IS NULL
-   AND c.sealed_code IS NOT NULL ORDER BY c.id FOR UPDATE OF c
-  ) `
-		query := `INSERT INTO mail_jobs(token_id,status,updated,previous_status)
-   SELECT token_id,'queued',$4,'unsent' FROM selected WHERE token_id=version ON CONFLICT(token_id) DO NOTHING`
-		if action == "resend" {
-			query = `UPDATE mail_jobs j SET id=DEFAULT,status='queued',updated=$4,previous_status=j.status,previous_updated=j.updated
-    FROM selected s WHERE j.token_id=s.token_id AND j.id=s.version
-    AND j.status IN ('accepted','failed','unknown','delivered')`
-		}
-		result, err = t.tx.Exec(selected+query, ids, versions, eid, at)
+		return nil
 	}
+	if at >= end {
+		return model.Invalid("领取已截止")
+	}
+	q, _, err := readQueue(t.tx, eid)
 	if err != nil {
 		return err
 	}
-	if n, _ := result.RowsAffected(); n != int64(len(ids)) {
-		return model.Invalid("所选记录不符合条件或状态已变化，请刷新后重试")
+	if action == "send" && version != q.ID {
+		return queueChanged
 	}
-	return nil
+	var tokens []claimToken
+	if err := eligibleTokens(t.tx, eid).Select("id", "person_id").Where(clause.Eq{Column: "person_id", Value: ids}).
+		Order("id").Clauses(forUpdate).Find(&tokens).Error; err != nil {
+		return err
+	}
+	if len(tokens) != len(ids) {
+		return mailChanged
+	}
+	confirmed := make(map[int64]int64, len(ids))
+	for i, id := range ids {
+		confirmed[id] = versions[i]
+	}
+	jobs := make([]mailJob, len(tokens))
+	if action == "resend" {
+		if err := t.tx.Where(inQuery("token_id", eventTokens(t.tx, eid).Select("id"))).Where(clause.Eq{Column: "id", Value: versions}).
+			Order("token_id").Clauses(forUpdate).Find(&jobs).Error; err != nil {
+			return err
+		}
+		if len(jobs) != len(tokens) {
+			return mailChanged
+		}
+	}
+	for i, token := range tokens {
+		job := &jobs[i]
+		expected := confirmed[token.PersonID]
+		if action == "resend" {
+			if job.TokenID != token.ID || job.ID != expected || !resendable(job.Status) {
+				return mailChanged
+			}
+			job.PreviousStatus, job.PreviousUpdated = new(job.Status), new(job.Updated)
+		} else {
+			if token.ID != expected {
+				return mailChanged
+			}
+			job.PreviousStatus = new("unsent")
+		}
+		job.ID, job.TokenID, job.Status, job.Updated = 0, token.ID, model.MailQueued, at
+	}
+	if action == "resend" {
+		if err := t.tx.Delete(&mailJob{}, versions).Error; err != nil {
+			return err
+		}
+	}
+	result := t.tx.Omit(clause.Associations).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "token_id"}}, DoNothing: true,
+	}).CreateInBatches(&jobs, 500)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != int64(len(ids)) {
+		return mailChanged
+	}
+	if q.Queued+q.Sending == 0 {
+		q = model.MailQueue{}
+	}
+	q.Total += len(ids)
+	return t.saveQueue(eid, q)
 }
 
-// Restore a previous receipt even if a queued resend became ineligible
-// between reservation and dispatch.
-const cancelIneligible = `SET status=coalesce(nullif(previous_status,'unsent'),'cancelled'),
-  updated=coalesce(previous_updated,$1),previous_status=NULL,previous_updated=NULL `
+// Preserve the earlier receipt on a cancelled resend. A manual cancellation
+// removes first notices so that the administrator can select them again.
+func cancelJobs(db, scope *gorm.DB, manual bool) error {
+	var jobs []mailJob
+	at := now()
+	return scope.Select("id", "previous_status", "previous_updated").Clauses(forUpdate).FindInBatches(&jobs, 500, func(_ *gorm.DB, _ int) error {
+		type outcome struct {
+			status      string
+			restoreTime bool
+		}
+		groups := make(map[outcome][]int64)
+		var remove []int64
+		for _, j := range jobs {
+			status := model.MailCancelled
+			switch {
+			case j.PreviousStatus == nil && manual:
+				// Pre-upgrade jobs have no record of the prior delivery.
+				status = model.MailUnknown
+			case j.PreviousStatus != nil && *j.PreviousStatus != "unsent":
+				status = *j.PreviousStatus
+			case manual:
+				remove = append(remove, j.ID)
+				continue
+			}
+			key := outcome{status, j.PreviousUpdated != nil}
+			groups[key] = append(groups[key], j.ID)
+		}
+		if len(remove) > 0 {
+			if err := db.Delete(&mailJob{}, remove).Error; err != nil {
+				return err
+			}
+		}
+		for key, ids := range groups {
+			var updated any = at
+			if key.restoreTime {
+				updated = clause.Column{Name: "previous_updated"}
+			}
+			if err := db.Model(&mailJob{}).Where(clause.Eq{Column: "id", Value: ids}).Updates(map[string]any{
+				"status": key.status, "updated": updated, "previous_status": nil, "previous_updated": nil,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}).Error
+}
 
-// Reserve one slot from the least recently served eligible event. Its own
-// jobs stay FIFO. Neither a resend nor a restart resets the event clock.
+func jobEventIDs(db, jobs *gorm.DB) *gorm.DB {
+	tokens := db.Model(&claimToken{}).Select("person_id").Where(inQuery("id", jobs.Select("token_id")))
+	return db.Model(&participant{}).Select("event_id").Where(inQuery("id", tokens))
+}
+
+func jobSchedules(db, jobs *gorm.DB) *gorm.DB {
+	return db.Model(&mailSchedule{}).InnerJoins("Event").Where(inQuery("event_id", jobEventIDs(db, jobs)))
+}
+
+// Reserve one slot from the least recently served eligible event, breaking
+// ties in FIFO order. Remove stale jobs even when an event is cooling down.
 func (s *Store) TakeMail() (int64, error) {
 	var id int64
-	// A large revoked batch must not cost one interval per cancelled job.
-	// Both parts see the same snapshot, so filter them by opposite conditions.
-	const queued = ` FROM events e JOIN mail_schedules s ON s.event_id=e.id
-		JOIN participants p ON p.event_id=e.id JOIN claim_tokens c ON c.person_id=p.id
-		JOIN mail_jobs j ON j.token_id=c.id WHERE j.status='queued' AND `
-	const valid = `(e.ends>$1 AND p.student_id<>'' AND c.claimed IS NULL AND c.revoked IS NULL AND c.sealed_code IS NOT NULL)`
-	err := s.db.QueryRow(`WITH stale AS (
-		SELECT j.id`+queued+` NOT `+valid+` FOR KEY SHARE OF e SKIP LOCKED FOR UPDATE OF j SKIP LOCKED
-	), cancelled AS (
-		UPDATE mail_jobs j `+cancelIneligible+`FROM stale WHERE j.id=stale.id
-	), ready AS (
-		SELECT s.event_id,j.id`+queued+valid+` AND NOT s.paused AND s.last_attempt+s.interval_seconds*1000 <= $1
-		ORDER BY s.last_attempt,j.id LIMIT 1 FOR KEY SHARE OF e SKIP LOCKED FOR UPDATE OF s,c,j SKIP LOCKED
-	), reserved AS (
-		UPDATE mail_schedules s SET last_attempt=$1 FROM ready r
-		WHERE s.event_id=r.event_id RETURNING r.id
-	) UPDATE mail_jobs j SET status='sending',updated=$1 FROM reserved r
-	WHERE j.id=r.id RETURNING j.id`, now()).Scan(&id)
-	if err == sql.ErrNoRows {
-		return 0, nil
+	err := s.db.Transaction(func(db *gorm.DB) error {
+		at := now()
+		var schedules []mailSchedule
+		queued := db.Model(&mailJob{}).Where(&mailJob{Status: model.MailQueued})
+		if err := jobSchedules(db, queued).Clauses(mailSkip).Order("last_attempt").Order("event_id").Find(&schedules).Error; err != nil {
+			return err
+		}
+		var chosen mailSchedule
+		for _, schedule := range schedules {
+			eid := schedule.EventID
+			stale := eventJobs(db, eid, model.MailQueued)
+			if schedule.Event.Ends > at {
+				stale = stale.Not(inQuery("token_id", eligibleTokens(db, eid).Select("id")))
+			}
+			if err := cancelJobs(db, stale, false); err != nil {
+				return err
+			}
+			if schedule.Event.Ends <= at || schedule.Paused || schedule.LastAttempt+int64(schedule.IntervalSeconds)*1000 > at ||
+				id != 0 && schedule.LastAttempt > chosen.LastAttempt {
+				continue
+			}
+			var job mailJob
+			err := eventJobs(db, eid, model.MailQueued).Select("mail_jobs.id").
+				InnerJoins("Token", db.Select("id")).
+				Where(inQuery("token_id", eligibleTokens(db, eid).Select("id"))).
+				Clauses(mailSkip).Order("mail_jobs.id").Limit(1).Find(&job).Error
+			if err != nil {
+				return err
+			}
+			if job.ID != 0 && (id == 0 || job.ID < id) {
+				id, chosen = job.ID, schedule
+			}
+		}
+		if id == 0 {
+			return nil
+		}
+		if err := db.Model(&mailSchedule{EventID: chosen.EventID}).Update("last_attempt", at).Error; err != nil {
+			return err
+		}
+		return db.Model(&mailJob{ID: id}).Updates(map[string]any{"status": model.MailSending, "updated": at}).Error
+	})
+	if err != nil {
+		return 0, err
 	}
-	return id, err
+	return id, nil
+}
+
+func sendingSchedule(db *gorm.DB, id int64) (mailSchedule, error) {
+	// Match the lock order used by queue controls and recipient changes.
+	jobs := db.Model(&mailJob{}).Where(&mailJob{ID: id, Status: model.MailSending})
+	var e event
+	if err := db.Clauses(forUpdate).Where(inQuery("id", jobEventIDs(db, jobs))).Take(&e).Error; err != nil {
+		return mailSchedule{}, err
+	}
+	var schedule mailSchedule
+	err := db.Clauses(forUpdate).Take(&schedule, e.ID).Error
+	schedule.Event = &e
+	return schedule, err
 }
 
 func (t *Tx) MailMessage(id int64) (model.Notification, error) {
 	var m model.Notification
-	var eid, pid, start, end int64
-	var digest, sealed []byte
-	err := t.tx.QueryRow(`SELECT e.id,p.id,e.starts,e.ends,p.name,p.email,e.name,c.digest,c.sealed_code
- FROM events e JOIN mail_schedules s ON s.event_id=e.id
- JOIN participants p ON p.event_id=e.id JOIN claim_tokens c ON c.person_id=p.id
- JOIN mail_jobs j ON c.id=j.token_id
- WHERE j.id=$1 AND j.status='sending' AND c.revoked IS NULL AND c.claimed IS NULL
- AND c.sealed_code IS NOT NULL AND p.student_id<>'' FOR KEY SHARE OF e FOR SHARE OF p FOR UPDATE OF s,c,j`, id).Scan(&eid, &pid, &start, &end, &m.Name, &m.To, &m.Event, &digest, &sealed)
-	if err == sql.ErrNoRows || err == nil && end <= now() {
+	schedule, err := sendingSchedule(t.tx, id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return m, model.InvalidClaim
 	}
 	if err != nil {
 		return m, err
 	}
-	m.Starts, m.Ends = time.UnixMilli(start), time.UnixMilli(end)
-	m.Code, err = t.store.openCode(eid, pid, digest, sealed)
+	var job mailJob
+	err = t.tx.InnerJoins("Token.Credential.Participant").Clauses(forUpdate).
+		Where(&mailJob{ID: id, Status: model.MailSending}).Take(&job).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return m, model.InvalidClaim
+	}
+	if err != nil {
+		return m, err
+	}
+	token := job.Token
+	p, e := token.Credential.Participant, schedule.Event
+	if token.Revoked != nil || token.Claimed != nil || token.SealedCode == nil || p.StudentID == "" || e.Ends <= now() {
+		return m, model.InvalidClaim
+	}
+	m.Name, m.To, m.Event = p.Name, p.Email, e.Name
+	m.Starts, m.Ends = time.UnixMilli(e.Starts), time.UnixMilli(e.Ends)
+	m.Code, err = t.store.openCode(e.ID, p.ID, token.Digest, token.SealedCode)
 	return m, err
 }
 
 func (t *Tx) FinishMail(id int64, status, messageID string, sent int64) error {
+	jobs := t.tx.Model(&mailJob{}).Where(&mailJob{ID: id, Status: model.MailSending})
 	if status == model.MailCancelled {
-		_, err := t.tx.Exec(`UPDATE mail_jobs `+cancelIneligible+`WHERE id=$2 AND status='sending'`, now(), id)
-		return err
+		return cancelJobs(t.tx, jobs, false)
 	}
-	// A reservation may have waited for a lock. Count from the actual start
-	// of the provider request, including rejected and ambiguous requests.
-	if _, err := t.tx.Exec(`UPDATE mail_schedules s SET last_attempt=greatest(s.last_attempt,$1),processed=s.processed+1
-			FROM participants p JOIN claim_tokens c ON c.person_id=p.id JOIN mail_jobs j ON c.id=j.token_id
-			WHERE j.id=$2 AND s.event_id=p.event_id`, sent, id); err != nil {
-		return err
-	}
-	var next *int64
-	if status == model.MailAccepted {
-		check := now() + 30000
-		next = &check
-	}
-	result, err := t.tx.Exec(`UPDATE mail_jobs SET status=$1,message_id=nullif($2,''),sent=$3,updated=$4,next_check=$5,
- previous_status=NULL,previous_updated=NULL,previous_recipient=false,checks=0
- WHERE id=$6 AND status='sending'`, status, messageID, sent, now(), next, id)
+	// Count the actual start time, including rejected and ambiguous requests.
+	schedule, err := sendingSchedule(t.tx, id)
 	if err != nil {
 		return err
 	}
-	if n, _ := result.RowsAffected(); n != 1 {
-		return sql.ErrNoRows
+	if err = t.tx.Model(&mailSchedule{EventID: schedule.EventID}).Updates(map[string]any{
+		"last_attempt": max(schedule.LastAttempt, sent), "processed": schedule.Processed + 1,
+	}).Error; err != nil {
+		return err
+	}
+	var next *int64
+	at := now()
+	if status == model.MailAccepted {
+		next = new(at + 30000)
+	}
+	var receipt *string
+	if messageID != "" {
+		receipt = &messageID
+	}
+	result := jobs.Updates(map[string]any{
+		"status": status, "message_id": receipt, "sent": sent, "updated": at, "next_check": next,
+		"previous_status": nil, "previous_updated": nil, "previous_recipient": false, "checks": 0,
+	})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return gorm.ErrRecordNotFound
 	}
 	return nil
 }
 
-// If a request was interrupted its true dispatch time is unknown. Reserve
-// one full interval on recovery; never requeue an ambiguous delivery.
-func recoverMail(db executor, cutoff int64) error {
-	_, err := db.Exec(`WITH interrupted AS (
-		SELECT s.event_id,j.id FROM events e JOIN mail_schedules s ON s.event_id=e.id
-		JOIN participants p ON p.event_id=s.event_id
-		JOIN claim_tokens c ON c.person_id=p.id JOIN mail_jobs j ON j.token_id=c.id
-		WHERE j.status='sending' AND ($2::bigint=0 OR j.updated<$2) FOR KEY SHARE OF e SKIP LOCKED FOR UPDATE OF s,c,j SKIP LOCKED
-	), reset AS (
-		UPDATE mail_schedules s SET last_attempt=$1,processed=s.processed+i.n
-		FROM (SELECT event_id,count(*) n FROM interrupted GROUP BY event_id) i WHERE s.event_id=i.event_id
-	) UPDATE mail_jobs j SET status='unknown',updated=$1,previous_status=NULL,previous_updated=NULL,
-		sent=NULL,message_id=NULL,next_check=NULL,checks=0 FROM interrupted i WHERE j.id=i.id`, now(), cutoff)
-	return err
+// An interrupted provider request has an unknown result. Reserve one full
+// interval on recovery and never requeue a possibly delivered notification.
+func recoverMail(db *gorm.DB, cutoff int64) error {
+	at := now()
+	interrupted := func(query *gorm.DB) *gorm.DB {
+		if cutoff != 0 {
+			query = query.Where(clause.Lt{Column: "updated", Value: cutoff})
+		}
+		return query
+	}
+	jobs := interrupted(db.Model(&mailJob{}).Where(&mailJob{Status: model.MailSending}))
+	var schedules []mailSchedule
+	if err := jobSchedules(db, jobs).Clauses(mailSkip).Order("event_id").Find(&schedules).Error; err != nil {
+		return err
+	}
+	for _, schedule := range schedules {
+		result := interrupted(eventJobs(db, schedule.EventID, model.MailSending)).Updates(map[string]any{
+			"status": model.MailUnknown, "updated": at, "previous_status": nil, "previous_updated": nil,
+			"sent": nil, "message_id": nil, "next_check": nil, "checks": 0,
+		})
+		if result.Error != nil {
+			return result.Error
+		}
+		if err := db.Model(&mailSchedule{EventID: schedule.EventID}).Updates(map[string]any{
+			"last_attempt": at, "processed": schedule.Processed + int(result.RowsAffected),
+		}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
-func (s *Store) RecoverMail() error { return recoverMail(s.db, now()-60000) }
+
+func (s *Store) RecoverMail() error {
+	return s.db.Transaction(func(db *gorm.DB) error { return recoverMail(db, now()-60000) })
+}
 
 type MailCheck struct {
 	ID, Sent         int64
@@ -310,20 +528,29 @@ type MailCheck struct {
 }
 
 func (s *Store) NextMailCheck() (MailCheck, error) {
-	var check MailCheck
+	var job mailJob
 	at := now()
-	err := s.db.QueryRow(`SELECT j.id,j.sent,j.message_id,p.email,j.checks FROM mail_jobs j
- JOIN claim_tokens c ON c.id=j.token_id JOIN participants p ON p.id=c.person_id
- WHERE j.status='accepted' AND j.next_check<=$1 AND j.sent>$2 AND c.revoked IS NULL
- ORDER BY j.next_check,j.id LIMIT 1`, at, at-mailLookback).Scan(&check.ID, &check.Sent, &check.MessageID, &check.Email, &check.Checks)
-	if err == sql.ErrNoRows {
-		return MailCheck{}, nil
+	active := s.db.Model(&claimToken{}).Select("id").Where(map[string]any{"revoked": nil})
+	result := s.db.InnerJoins("Token.Credential.Participant", s.db.Select("id", "person_id", "email")).
+		Where(&mailJob{Status: model.MailAccepted}).Where(clause.Lte{Column: "next_check", Value: at}).Where(clause.Gt{Column: "sent", Value: at - mailLookback}).
+		Not(map[string]any{"message_id": nil}).Where(inQuery("token_id", active)).
+		Order("next_check").Order("mail_jobs.id").Limit(1).Find(&job)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return MailCheck{}, result.Error
 	}
-	return check, err
+	return MailCheck{ID: job.ID, Sent: *job.Sent, MessageID: *job.MessageID, Email: job.Token.Credential.Participant.Email, Checks: job.Checks}, nil
 }
 
 func (s *Store) ApplyMailCheck(check MailCheck, status string, next *int64) error {
-	_, err := s.db.Exec(`UPDATE mail_jobs SET status=$1,updated=$2,next_check=$3,checks=checks+1
- WHERE id=$4 AND message_id=$5 AND status='accepted'`, status, now(), next, check.ID, check.MessageID)
-	return err
+	return s.db.Transaction(func(db *gorm.DB) error {
+		var job mailJob
+		result := db.Clauses(forUpdate).Select("id", "checks").
+			Where(&mailJob{ID: check.ID, Status: model.MailAccepted, MessageID: &check.MessageID}).Find(&job)
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		return db.Model(&job).Updates(map[string]any{
+			"status": status, "updated": now(), "next_check": next, "checks": job.Checks + 1,
+		}).Error
+	})
 }

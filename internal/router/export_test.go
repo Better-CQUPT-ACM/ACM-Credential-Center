@@ -22,22 +22,16 @@ func TestReExport(t *testing.T) {
 	export := func(ids string) *httptest.ResponseRecorder {
 		return f.admin("events/1/export", strings.NewReader(`{"ids":[`+ids+`]}`), "")
 	}
-	exec := func(query string, args ...any) {
-		if _, err := f.db.Exec(query, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var sealed []byte
-	if err := f.db.QueryRow("SELECT sealed_code FROM claim_tokens WHERE person_id=2").Scan(&sealed); err != nil || len(sealed) == 0 || bytes.Contains(sealed, []byte(first[1][1])) {
+	sealed := f.substituteCiphertext(t, "claim_tokens", "sealed_code")
+	if len(sealed) == 0 || bytes.Contains(sealed, []byte(first[1][1])) {
 		t.Fatal("code was not encrypted")
 	}
-	exec("UPDATE claim_tokens SET sealed_code=(SELECT sealed_code FROM claim_tokens WHERE person_id=1) WHERE person_id=2")
 	damaged := export("1,2")
 	status(t, damaged, 500)
 	if strings.Contains(damaged.Body.String(), first[0][1]) {
 		t.Fatal("partial export")
 	}
-	exec("UPDATE claim_tokens SET sealed_code=NULL WHERE person_id=2")
+	expectRows(t, f.db.Table("claim_tokens").Where(map[string]any{"person_id": 2}).Update("sealed_code", nil), 1)
 	old := export("2")
 	status(t, old, 400)
 	if !strings.Contains(old.Body.String(), "换码") {
@@ -45,9 +39,9 @@ func TestReExport(t *testing.T) {
 	}
 	status(t, f.redeem("00033", first[1][1]), 200)
 	status(t, export("1,2"), 400)
-	exec("UPDATE events SET ends=$1 WHERE id=1", time.Now().UnixMilli()-1000)
+	f.setWindow(t, 0, time.Now().UnixMilli()-1000)
 	status(t, export("1"), 400)
-	exec("UPDATE events SET ends=$1 WHERE id=1", time.Now().UnixMilli()+3600000)
+	f.setWindow(t, 0, time.Now().UnixMilli()+3600000)
 	status(t, f.admin("events/1/revoke", strings.NewReader(`{"ids":[1]}`), ""), 204)
 	status(t, export("1"), 400)
 	f.codes(t, "issue", "1")
@@ -57,8 +51,7 @@ func TestReExport(t *testing.T) {
 	}
 	status(t, f.redeem("00032", newCode), 200)
 	status(t, export("1"), 400)
-	var n int
-	if f.db.QueryRow("SELECT count(*) FROM claim_tokens WHERE sealed_code IS NOT NULL").Scan(&n) != nil || n != 0 {
+	if rowCount(t, f.db.Table("claim_tokens").Not(map[string]any{"sealed_code": nil})) != 0 {
 		t.Fatal("stale ciphertext retained")
 	}
 	output := f.get(t, "events/1/participants") + f.get(t, "audit")

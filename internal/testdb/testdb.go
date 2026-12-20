@@ -1,18 +1,18 @@
-// Package testdb isolates each integration test in its own PostgreSQL schema.
+// Package testdb isolates each integration test in its own temporary PostgreSQL database.
 package testdb
 
 import (
-	"crypto/rand"
-	"database/sql"
-	"encoding/hex"
 	"net/url"
 	"os"
 	"testing"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/peterldowns/pgtestdb"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
-func New(t *testing.T) (string, *sql.DB) {
+func New(t *testing.T) (string, *gorm.DB) {
 	t.Helper()
 	raw := os.Getenv("ACM_TEST_DATABASE_URL")
 	if raw == "" {
@@ -28,32 +28,32 @@ func New(t *testing.T) (string, *sql.DB) {
 			t.Fatal("unexpected query parameter on test database URL")
 		}
 	}
-	var id [12]byte
-	if _, err := rand.Read(id[:]); err != nil {
+
+	// Reuse the supplied test role instead of provisioning another login.
+	port := u.Port()
+	if port == "" {
+		port = "5432"
+	}
+	password, _ := u.User.Password()
+	conf := pgtestdb.Config{DriverName: "pgx", Host: u.Hostname(), Port: port, Database: "acm_test", User: u.User.Username(), Password: password, Options: query.Encode(),
+		TestRole: &pgtestdb.Role{Username: u.User.Username(), Password: password},
+	}
+	if conf.User == "" {
+		t.Fatal("test database URL must include a PostgreSQL user")
+	}
+	instance := pgtestdb.Custom(t, conf, pgtestdb.NoopMigrator{})
+	u.Path = "/" + instance.Database
+	db, err := gorm.Open(postgres.Open(u.String()), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal("cannot open PostgreSQL test database")
+	}
+	pool, err := db.DB()
+	if err != nil {
 		t.Fatal(err)
 	}
-	name := "acm_test_" + hex.EncodeToString(id[:])
-	query.Set("search_path", name)
-	u.RawQuery = query.Encode()
-	db, err := sql.Open("pgx", u.String())
-	if err != nil {
-		t.Fatal("invalid PostgreSQL test configuration")
-	}
-	t.Cleanup(func() { db.Close() })
-	var database, schema string
-	if db.QueryRow("SELECT current_database()").Scan(&database) != nil || database != "acm_test" {
-		t.Fatal("cannot verify dedicated acm_test database")
-	}
-	if _, err = db.Exec("CREATE SCHEMA " + name); err != nil {
-		t.Fatal("could not create temporary schema")
-	}
-	t.Cleanup(func() {
-		if _, err := db.Exec("DROP SCHEMA " + name + " CASCADE"); err != nil {
-			t.Error("could not clean up test schema", name)
-		}
-	})
-	if db.QueryRow("SELECT current_schema()").Scan(&schema) != nil || schema != name {
-		t.Fatal("test schema not isolated")
+	t.Cleanup(func() { pool.Close() })
+	if db.Migrator().CurrentDatabase() != instance.Database || instance.Database == "acm_test" {
+		t.Fatal("test database not isolated")
 	}
 	return u.String(), db
 }

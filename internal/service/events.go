@@ -170,17 +170,17 @@ func (s *Service) Batch(session model.Session, eid int64, op string, ids []int64
 	return output.Bytes(), nil
 }
 func (s *Service) FillStudentID(session model.Session, eid, pid int64, studentID string) error {
-	if !validStudentID(studentID) {
+	studentID = strings.TrimSpace(studentID)
+	if !ValidStudentID(studentID) {
 		return invalidStudentID
 	}
 	return s.store.AdminWrite(session.Key, func(tx *repository.Tx) error {
 		return tx.FillStudentID(eid, pid, studentID)
 	})
 }
+func LooksLikeCode(value string) bool { return len(value) == 44 && value[0] == 'C' }
+
 func (s *Service) Claim(studentID, code string) (model.ClaimResult, error) {
-	if len(code) != 44 || code[0] != 'C' || !validStudentID(studentID) {
-		return model.ClaimResult{}, model.InvalidClaim
-	}
 	return s.store.Claim(studentID, secure.Digest(code))
 }
 func (s *Service) Events() ([]model.Event, error) { return s.store.Events() }

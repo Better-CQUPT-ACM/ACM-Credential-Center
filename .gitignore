@@ -38,9 +38,6 @@ Thumbs.db
 *.backup
 *.log
 *.sql
-!/deploy/grant-existing.sql
-!/deploy/init-postgres.sql
-!/internal/repository/schema.sql
 
 # Go 构建和测试产物
 /bin/

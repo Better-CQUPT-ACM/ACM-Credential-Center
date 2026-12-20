@@ -89,8 +89,8 @@ func TestEditParticipant(t *testing.T) {
 	before := f.get(t, "events/1/participants")
 	for _, bad := range []string{
 		`{}`, `{"id":1}`, `{"id":0,"name":"甲"}`, `{"id":99,"name":"甲"}`, `{"id":1,"name":" "}`,
-		`{"id":1,"studentId":" 003"}`, `{"id":1,"studentId":100}`, `{"id":1,"studentId":""}`,
-		`{"id":1,"name":"重复","studentId":"00033"}`, `{"id":1,"email":"B@example.org","examRoom":"001"}`,
+		`{"id":1,"studentId":"00 3"}`, `{"id":1,"studentId":100}`, `{"id":1,"studentId":""}`,
+		`{"id":1,"name":"重复","studentId":" 00033 "}`,
 		`{"id":1,"email":"invalid"}`, `{"id":1,"email":"+formula@example.org"}`, `{"id":1,"college":"\u0000"}`,
 		`{"id":1,"username":"other"}`, `{"id":1,"password":"other"}`, `{"id":1,"status":"pending"}`,
 	} {
@@ -167,10 +167,10 @@ func TestPostgresRestart(t *testing.T) {
 	}
 	store.Close()
 	// Simulate a pre-upgrade database with an existing event.
-	if _, err := db.Exec(`ALTER TABLE events DROP COLUMN event_group;
-		INSERT INTO events(name,starts,ends) VALUES('legacy',0,1)`); err != nil {
+	if err := db.Migrator().DropColumn("events", "event_group"); err != nil {
 		t.Fatal(err)
 	}
+	expectRows(t, db.Table("events").Create(map[string]any{"name": "legacy", "starts": 0, "ends": 1}), 1)
 	missing := filepath.Join(t.TempDir(), "absent")
 	if _, err := repository.Open(dsn, missing); err == nil {
 		t.Fatal("replaced missing key")
@@ -185,6 +185,9 @@ func TestPostgresRestart(t *testing.T) {
 	if _, err := repository.Open(dsn, wrong); err == nil {
 		t.Fatal("accepted wrong key")
 	}
+	if db.Migrator().HasColumn("events", "event_group") {
+		t.Fatal("failed key verification committed schema changes")
+	}
 	store, err = repository.Open(dsn, key)
 	if err != nil {
 		t.Fatal(err)
@@ -194,8 +197,7 @@ func TestPostgresRestart(t *testing.T) {
 	if err != nil || len(events) != 1 || events[0].Name != "legacy" || events[0].EventGroup != "" {
 		t.Fatal("legacy event did not upgrade with an empty group")
 	}
-	var ok bool
-	if err := db.QueryRow("SELECT NOT EXISTS(SELECT FROM sessions) AND EXISTS(SELECT FROM audit_logs)").Scan(&ok); err != nil || !ok {
+	if rowCount(t, db.Table("sessions")) != 0 || rowCount(t, db.Table("audit_logs")) == 0 {
 		t.Fatal("sessions survived restart or audit missing")
 	}
 }

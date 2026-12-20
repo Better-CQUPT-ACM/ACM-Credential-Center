@@ -25,7 +25,7 @@ func TestClaimRequiresExactStudentID(t *testing.T) {
 	for _, body := range []string{`{"code":"` + first + `"}`, `{"studentId":"00Ab32"}`, `{"studentId":33,"code":"` + second + `"}`} {
 		checkRejectedClaim(t, perform(f.h, req("POST", "claim", strings.NewReader(body))))
 	}
-	for _, wrong := range []string{"", "Ab32", "00ab32", "00Ab32 ", " 00Ab32", "00033"} {
+	for _, wrong := range []string{"", "Ab32", "00ab32", "00 Ab32", "00033"} {
 		checkRejectedClaim(t, f.redeem(wrong, first))
 	}
 	checkRejectedClaim(t, f.redeem("00Ab32", second))
@@ -33,7 +33,7 @@ func TestClaimRequiresExactStudentID(t *testing.T) {
 	if again := f.codes(t, "export", "1,2"); again[0][1] != first || again[1][1] != second {
 		t.Fatal("mistyped ID consumed or changed code")
 	}
-	status(t, f.redeem("00Ab32", first), 200)
+	status(t, f.redeem(" 00Ab32　", first), 200)
 	checkRejectedClaim(t, f.redeem("00Ab32", first))
 	status(t, f.redeem("00033", second), 200)
 }
@@ -47,9 +47,7 @@ func TestClaimBoundToCodeEvent(t *testing.T) {
 	first := f.codes(t, "issue", "1")[0][1]
 	second := exportedCodes(t, f.admin("events/2/issue", strings.NewReader(`{"ids":[2]}`), ""))[0][1]
 	checkClaim(t, f.redeem("0007", second), "second-login", "second-pass", "参赛人乙", "秋季决赛", "北楼-003", "001234567")
-	if _, err := f.db.Exec("UPDATE events SET starts=0,ends=1 WHERE id=1"); err != nil {
-		t.Fatal(err)
-	}
+	f.setWindow(t, 0, 1)
 	for _, code := range []string{first, second} {
 		checkRejectedClaim(t, f.redeem("0007", code))
 	}
@@ -65,7 +63,8 @@ func TestCodeRateLimitIndependentOfStudentID(t *testing.T) {
 	f := setupEvent(t)
 	status(t, f.upload(t, "input.csv", []byte(sheetCSV), "false"), 200)
 	codes := f.codes(t, "issue", "1,2")
-	for i := range 30 {
+	status(t, f.redeem("0 01", codes[0][1]), 400)
+	for i := range 29 {
 		status(t, f.redeem(fmt.Sprintf("invalid-%d", i), codes[0][1]), 400)
 	}
 	status(t, f.redeem("00032", codes[0][1]), 429)
@@ -87,7 +86,7 @@ func TestStudentIDValidationAndUniqueness(t *testing.T) {
 			status(t, f.upload(t, "bad.csv", []byte(csv), preview), 400)
 		}
 	}
-	for _, id := range []string{"", " 007", "007 ", "00 7", "00\u200b7", strings.Repeat("A", 65)} {
+	for _, id := range []string{"", " 　", "00 7", "00\u200b7", strings.Repeat("A", 65)} {
 		status(t, f.admin("events/1/participants", strings.NewReader(strings.Replace(single, "0007", id, 1)), ""), 400)
 	}
 	if f.get(t, "events/1/participants") != "[]" {
@@ -99,7 +98,7 @@ func TestStudentIDValidationAndUniqueness(t *testing.T) {
 	}
 	status(t, f.admin("events/1/participants", strings.NewReader(strings.Replace(single, "0007", "00032", 1)), ""), 400)
 	// Rolled-back imports may have consumed identity values.
-	if _, err := f.db.Exec("UPDATE participants SET student_id='00032' WHERE student_id='00033'"); err == nil {
+	if err := f.db.Table("participants").Where(map[string]any{"student_id": "00033"}).Update("student_id", "00032").Error; err == nil {
 		t.Fatal("missing unique database constraint")
 	}
 }
@@ -108,9 +107,7 @@ func TestFillLegacyStudentID(t *testing.T) {
 	f := setupEvent(t)
 	status(t, f.upload(t, "input.csv", []byte(sheetCSV), "false"), 200)
 	old := f.codes(t, "issue", "1")[0][1]
-	if _, err := f.db.Exec("UPDATE participants SET student_id=''"); err != nil {
-		t.Fatal(err)
-	}
+	expectRows(t, f.db.Table("participants").Where(map[string]any{"event_id": 1}).Update("student_id", ""), 2)
 	status(t, f.redeem("", old), 400)
 	status(t, f.redeem("00032", old), 400)
 	for _, op := range []string{"export", "reissue"} {
@@ -130,15 +127,11 @@ func TestFillLegacyStudentID(t *testing.T) {
 		t.Fatal("backfill rotated the code")
 	}
 	// Pre-export installations only have a digest. It remains redeemable.
-	if _, err := f.db.Exec("UPDATE claim_tokens SET sealed_code=NULL WHERE person_id=1"); err != nil {
-		t.Fatal(err)
-	}
+	expectRows(t, f.db.Table("claim_tokens").Where(map[string]any{"person_id": 1}).Update("sealed_code", nil), 1)
 	status(t, f.admin("events/1/export", strings.NewReader(`{"ids":[1]}`), ""), 400)
 	status(t, f.redeem("legacy-001", old), 200)
 	status(t, f.redeem("legacy-001", old), 400)
-	if _, err := f.db.Exec("UPDATE participants SET student_id='' WHERE id=1"); err != nil {
-		t.Fatal(err)
-	}
+	expectRows(t, f.db.Table("participants").Where(map[string]any{"id": 1}).Update("student_id", ""), 1)
 	status(t, f.admin(path, strings.NewReader(first), ""), 400)
 	if audit := f.get(t, "audit"); strings.Count(audit, "补录学号") != 1 || strings.Contains(audit, "legacy-001") {
 		t.Fatal("backfill audit is missing, duplicated or leaks the student ID")

@@ -121,11 +121,14 @@ func (s *Service) sendNext(ctx context.Context) error {
 		// Keep the code row locked from final eligibility check until SES returns,
 		// so a claim, revocation or rotation cannot commit in the middle of dispatch.
 		message, err := tx.MailMessage(id)
-		if err == model.InvalidClaim {
+		switch err {
+		case model.InvalidClaim:
 			return tx.FinishMail(id, model.MailCancelled, "", 0)
-		}
-		if err != nil {
+		case model.CorruptCode:
 			return tx.FinishMail(id, model.MailFailed, "", 0)
+		case nil:
+		default:
+			return err
 		}
 		call, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
