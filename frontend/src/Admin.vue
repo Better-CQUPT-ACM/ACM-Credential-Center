@@ -4,6 +4,7 @@ import { LockKeyhole, LogOut } from '@lucide/vue'
 import { adminSession, loginError, renewsSession, request, RequestError, type DownloadFormat } from './api'
 import ThemeMenu from './ThemeMenu.vue'
 import Events from './Events.vue'
+import MailTemplates from './MailTemplates.vue'
 import Audit from './Audit.vue'
 
 const username = ref('')
@@ -12,7 +13,7 @@ const checking = ref(true)
 const busy = ref(false)
 const error = ref('')
 const csrf = ref('')
-const tabs = { events: '赛事与选手', audit: '审计日志' }
+const tabs = { events: '赛事与选手', templates: '模板管理', audit: '审计日志' }
 const tab = ref<keyof typeof tabs>('events')
 let idleTimer: number
 
@@ -107,7 +108,8 @@ async function logout() {
     </header>
     <main class="dashboard stack">
       <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <Events v-if="tab === 'events'" :api="admin" />
+      <Events v-if="tab === 'events'" :api="admin" @templates="tab = 'templates'" />
+      <MailTemplates v-else-if="tab === 'templates'" :api="admin" />
       <Audit v-else :api="admin" />
     </main>
   </template>

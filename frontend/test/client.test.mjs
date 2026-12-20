@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { adminSession, auditPath, claimCredentials, deleteAudit, loginError, renewsSession, request, RequestError, validStudentId } from '../src/api.ts'
-import { canMail, mailCounts, mailPollDelay, mailProgressPath, mailRequest, mailState, mailStatuses, mailSubmission,
-  processedPercent, queueRequest, retainMailSelection, saveInterval, validInterval } from '../src/mail.ts'
+import { canMail, canManageEntry, listRequest, mailCounts, mailPath, mailPollDelay, mailProgressPath, mailRequest, mailState, mailStatuses, mailSubmission,
+  processedPercent, queueRequest, retainMailSelection, saveInterval, validInterval, validMailDetail } from '../src/mail.ts'
 import { batchOperations, contestChanges, contestDraft, eligible, emptyFilters, filterOptions, filterRoster, importFields, parseCodes, participant, profile,
   profileChanges, profileColumns, requiredField, selectMatching, statuses, summary, templateCsv, unclaimedCsv, windowStatus } from '../src/roster.ts'
 
@@ -413,6 +413,119 @@ const recipients = [12, 5].map(id => participant({ ...full, id, email: id + '@ex
 const deliveries = recipients.map(({ id }) => ({
   id, tokenId: id + 20, jobId: null, status: 'unsent', eligible: true, canRefresh: false, updatedAt: null,
 }))
+
+test('通知类型用于读取、发送、补发、查询和进度轮询，旧版账号路径保持不变', () => {
+  for (const kind of ['claim', 'promotion', 'award']) {
+    const suffix = kind === 'claim' ? '' : '?kind=' + kind
+    assert.equal(mailPath(7, kind), '/events/7/mail' + suffix)
+    for (const action of ['send', 'resend', 'refresh']) {
+      assert.equal(mailPath(7, kind, action), '/events/7/mail/' + action + suffix)
+    }
+    if (kind !== 'claim') {
+      for (const action of ['add', 'edit', 'remove']) assert.equal(mailPath(7, kind, action), '/events/7/mail/' + action + suffix)
+    }
+    const path = mailProgressPath(7, 'a+b/', kind)
+    assert.equal(path, '/events/7/mail/progress' + suffix + (suffix ? '&' : '?') + 'cursor=a%2Bb%2F')
+    assert.equal(renewsSession(path), false)
+  }
+  assert.throws(() => mailState({ kind: 'promotion', rows: [] }, 'award'))
+  assert.throws(() => mailState({ rows: [] }, 'promotion'))
+})
+
+const entrants = recipients.map((r, i) => ({ ...r, status: i ? 'expired' : 'claimed', email: full.email }))
+const results = [...deliveries].reverse().map(row => ({ ...row, tokenId: null, entryId: row.id + 100, detail: row.id + '等奖' }))
+
+test('加入名单只提交名单资料，晋级目标统一填写，奖项按选手逐人填写', () => {
+  const promotion = listRequest('promotion', entrants, 'add')
+  assert.equal(mailSubmission(promotion), undefined)
+  promotion.nextEventName = '  春季决赛　'
+  assert.deepEqual(mailSubmission(promotion), { ids: [12, 5], nextEventName: '春季决赛' })
+  const state = mailState({ kind: 'award', enabled: false, rows: [] })
+  const award = listRequest('award', entrants, 'add', state)
+  award.recipients[1].detail = '银奖'
+  assert.equal(mailSubmission(award), undefined)
+  award.recipients[0].detail = ' 金奖 '
+  assert.deepEqual(mailSubmission(award), { ids: [12, 5], awards: ['金奖', '银奖'] })
+  for (const rows of [[], [entrants[0], entrants[0]], [{ id: 0 }], Array.from({ length: 5001 }, (_, i) => ({ id: i + 1 }))]) {
+    assert.equal(listRequest('award', rows, 'add'), undefined)
+  }
+  for (const text of ['', '　', '甲\u200B乙', '金\n奖', '奖'.repeat(129)]) assert.equal(validMailDetail(text), false)
+  assert.equal(validMailDetail('🏆'.repeat(128)), true)
+})
+
+test('未配置邮件时可单独编辑名单，可单人或批量移出未发记录，禁止错用名单类型和版本', () => {
+  const state = mailState({ kind: 'award', enabled: false, rows: results })
+  assert.equal(listRequest('award', entrants, 'add', state), undefined)
+  assert.equal(listRequest('award', entrants, 'edit', state), undefined)
+  assert.equal(listRequest('promotion', entrants, 'remove', state), undefined)
+  assert.equal(listRequest('award', entrants, 'remove'), undefined)
+  assert.deepEqual(mailSubmission(listRequest('award', entrants, 'remove', state)), { ids: [12, 5], entryIds: [112, 105] })
+  const [person] = entrants
+  assert.deepEqual(mailSubmission(listRequest('award', [person], 'remove', state)), { ids: [12], entryIds: [112] })
+  const award = listRequest('award', [person], 'edit', state)
+  assert.equal(award.recipients[0].detail, '12等奖')
+  award.recipients[0].detail = ' 一等奖 '
+  assert.deepEqual(mailSubmission(award), { ids: [12], entryIds: [112], awards: ['一等奖'] })
+  assert.equal(state.rows.get(12).detail, '12等奖')
+  const other = mailState({ kind: 'promotion', enabled: false, rows: [{ ...results[1], detail: '复赛' }] })
+  const promotion = listRequest('promotion', [person], 'edit', other)
+  assert.equal(promotion.nextEventName, '复赛')
+  promotion.nextEventName = '决赛'
+  assert.deepEqual(mailSubmission(promotion), { ids: [12], entryIds: [112], nextEventName: '决赛' })
+  for (const status of Object.keys(mailStatuses)) {
+    state.rows.get(12).status = status
+    assert.equal(canManageEntry(state, person, 'edit'), !['queued', 'sending'].includes(status))
+    assert.equal(canManageEntry(state, person, 'remove'), status === 'unsent')
+    assert.equal(!!listRequest('award', entrants, 'remove', state), status === 'unsent')
+  }
+  state.rows.get(12).entryId = undefined
+  assert.equal(listRequest('award', [person], 'edit', state), undefined)
+})
+
+test('名单发送只提交选手、名单和队列版本，资格与兑换码、领取截止和领取状态无关', () => {
+  for (const kind of ['promotion', 'award']) {
+    const state = mailState({ kind, enabled: true, templateId: '9007199254740993', queue, rows: results })
+    assert.equal(state.templateId, '9007199254740993')
+    assert.equal(mailCounts(state, entrants).unsent, 2)
+    assert.deepEqual(filterRoster(entrants, { ...emptyFilters(), mail: 'unsent' }, state), entrants)
+    for (const status of Object.keys(statuses)) assert.ok(canMail(state, { ...entrants[0], status }, 'send'))
+    assert.equal(mailRequest({ ...state, enabled: false }, entrants, 'send'), undefined)
+    assert.equal(mailRequest(state, [entrants[0], entrants[0]], 'send'), undefined)
+    const plan = mailRequest(state, entrants, 'send')
+    state.queue = { ...queue, id: 99 }
+    state.rows.get(5).entryId = 888
+    assert.deepEqual(mailSubmission(plan), { ids: [12, 5], entryIds: [112, 105], queueId: 19 })
+    const before = mailState({ kind, enabled: true, queue, rows: results })
+    assert.deepEqual(retainMailSelection(before, state, entrants, new Set([12, 5])), new Set([12]))
+    state.rows.get(5).entryId = undefined
+    assert.equal(mailRequest(state, entrants, 'send'), undefined)
+    state.rows.get(5).entryId = 105
+    state.rows.get(5).eligible = false
+    assert.equal(mailRequest(state, entrants, 'send'), undefined)
+  }
+})
+
+test('补发核对当前奖项和上次投递内容，确认和查询请求均不再传入奖项', () => {
+  const rows = results.map(row => ({ ...row, status: 'accepted', jobId: row.id + 10, canRefresh: true, sentDetail: '优秀奖' }))
+  const state = mailState({ kind: 'award', enabled: true, queue, rows })
+  const plan = mailRequest(state, entrants, 'resend')
+  assert.equal(mailSubmission(plan), undefined)
+  assert.deepEqual(plan.recipients.map(r => r.detail), ['12等奖', '5等奖'])
+  assert.equal(plan.recipients[1].sentDetail, '优秀奖')
+  plan.reviewed = true
+  assert.deepEqual(mailSubmission(plan), { ids: [12, 5], entryIds: [112, 105], jobIds: [22, 15], confirmResend: true })
+  assert.deepEqual(mailSubmission(mailRequest(state, entrants, 'refresh')), { ids: [12, 5] })
+})
+
+test('同批晋级补发可有不同目标赛事，逐人核对后按保存的名单版本发送', () => {
+  const rows = results.map(row => ({ ...row, status: 'failed', jobId: row.id + 10, detail: '复赛' }))
+  const state = mailState({ kind: 'promotion', enabled: true, queue, rows })
+  state.rows.get(12).detail = '决赛'
+  const plan = mailRequest(state, entrants, 'resend')
+  assert.deepEqual(plan.recipients.map(r => r.detail), ['决赛', '复赛'])
+  plan.reviewed = true
+  assert.deepEqual(mailSubmission(plan), { ids: [12, 5], entryIds: [112, 105], jobIds: [22, 15], confirmResend: true })
+})
 
 test('投递快照按选手编号刷新，只保留筛选范围内同一兑换码和同一任务的勾选', () => {
   const selected = new Set([12, 5])

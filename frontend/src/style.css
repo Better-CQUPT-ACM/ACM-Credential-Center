@@ -231,6 +231,8 @@ dialog.card { overflow-wrap: anywhere; box-shadow: 0 12px 60px rgb(0 0 0 / .14) 
 .roster .row-select label { display: flex; align-items: center; gap: 8px }
 .roster .row-select label span { display: none }
 .roster .row-actions { width: 1%; white-space: nowrap }
+.roster .entry-detail { min-width: 9em; font-weight: 500 }
+.roster .entry-detail small { display: block; margin-top: 3px; font-weight: 400 }
 .row-actions button { font-size: 13px; padding: 4px 6px; min-height: 30px }
 @media (width > 900px) {
   /* 按列分配空间，单条超长资料不参与最小列宽计算。 */
@@ -272,6 +274,8 @@ dialog.card { overflow-wrap: anywhere; box-shadow: 0 12px 60px rgb(0 0 0 / .14) 
   .import-dialog .roster tbody tr { padding-inline: 0 }
 }
 @media (max-width: 650px) {
+  .event-tabs { gap: 0; justify-content: space-between }
+  .event-tabs button { font-size: 13px }
   .topbar { gap: 10px }
   .topbar nav { order: 1; width: 100% }
   .toolbar { padding: 14px }

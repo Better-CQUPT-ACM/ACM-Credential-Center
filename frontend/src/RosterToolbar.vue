@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Download, Ellipsis, FileUp, KeyRound, ListFilter, Mail,
-  Search, Trash2, UserPlus, X } from '@lucide/vue'
+import { Award, Check, ChevronDown, ChevronLeft, ChevronRight, Download, Ellipsis, FileUp, KeyRound, ListFilter, Mail,
+  Search, Trash2, Trophy, UserPlus, X } from '@lucide/vue'
+import type { ListKind } from './mail'
 import { batchOperations, credentialState, credentialStates, emptyFilters, operations, profileColumns, rosterBatchLimit, statuses,
   type Filters, type Participant, type filterOptions } from './roster'
 
@@ -10,6 +11,7 @@ const props = defineProps<{
   total: number; matched: number; remaining: number
 }>()
 defineEmits<{
+  list: [kind: ListKind]
   clear: []; enroll: [mode: 'single' | 'file']; credentials: []; unclaimed: []; operate: [mode: keyof typeof operations]
 }>()
 const filters = defineModel<Filters>({ required: true })
@@ -50,7 +52,7 @@ const hint = computed(() => {
   return ''
 })
 
-const menu = ref<'filter' | 'actions'>()
+const menu = ref<'filter' | 'actions' | 'list'>()
 const panel = ref<HTMLDivElement>()
 function close(focus = true) {
   if (focus) (panel.value?.previousElementSibling as HTMLButtonElement)?.focus()
@@ -93,6 +95,14 @@ function step(event: KeyboardEvent) {
         <span v-if="hint" class="hint muted">{{ hint }}</span>
         <button v-for="mode in primary" :key="mode" :class="{ primary: mode === 'issue' || primary.length === 1 }"
           :disabled="busy" @click="$emit('operate', mode)">{{ operations[mode] }}</button>
+        <div class="dropdown add-list">
+          <button :aria-expanded="menu === 'list'" :disabled="busy || chosen.length > rosterBatchLimit"
+            @click="menu === 'list' ? close() : menu = 'list'">加入名单<ChevronDown /></button>
+          <div v-if="menu === 'list'" ref="panel" class="popup card" @keydown.up.down.prevent="step">
+            <button @click="close(); $emit('list', 'promotion')"><Trophy />晋级名单<small>统一填写下一场赛事</small></button>
+            <button @click="close(); $emit('list', 'award')"><Award />获奖名单<small>逐人填写奖项</small></button>
+          </div>
+        </div>
       </template>
       <template v-else>
         <div class="search">
@@ -194,6 +204,7 @@ function step(event: KeyboardEvent) {
   .bar > button, .dropdown > button { font-size: 13px; padding-inline: 7px }
   .bar .search { max-width: none; min-width: 0; flex-basis: calc(100% - 116px) }
   .filter .popup { left: auto; right: 0 }
+  .add-list .popup { max-width: calc(100vw - 120px) }
   .bar:not(.selecting) .actions { margin-left: 0; margin-right: auto }
   .bar:not(.selecting) .actions .popup { left: 0; right: auto }
   .hint { order: 1; width: 100% }

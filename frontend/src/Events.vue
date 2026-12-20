@@ -7,6 +7,7 @@ import EventDetail from './EventDetail.vue'
 import EventForm from './EventForm.vue'
 
 const props = defineProps<{ api: AdminApi }>()
+defineEmits<{ templates: [] }>()
 const contests = ref<Contest[]>([])
 const active = ref<Contest>()
 const creating = ref(false)
@@ -33,7 +34,7 @@ onMounted(overview)
 </script>
 
 <template>
-  <EventDetail v-if="active" :api="api" :contest="active" @updated="Object.assign(active, $event)" @back="overview" />
+  <EventDetail v-if="active" :api="api" :contest="active" @updated="Object.assign(active, $event)" @back="overview" @templates="$emit('templates')" />
   <template v-else>
     <div class="row spread">
       <h1>赛事与选手</h1>

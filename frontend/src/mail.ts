@@ -1,6 +1,11 @@
 import type { AdminApi } from './api'
 import type { Participant } from './roster'
 
+export const mailKinds = { claim: '账号通知', promotion: '晋级通知', award: '获奖通知' }
+export type MailKind = keyof typeof mailKinds
+export type ListKind = Exclude<MailKind, 'claim'>
+export type ListAction = 'add' | 'edit' | 'remove'
+
 export const mailStatuses = {
   unsent: '待发送', queued: '排队中', sending: '发送中', accepted: '已受理',
   delivered: '已送达', failed: '发送失败', unknown: '结果未知', cancelled: '已取消', previous_address: '旧邮箱记录',
@@ -13,6 +18,9 @@ export type MailAction = keyof typeof mailActions
 interface Delivery {
   id: number
   tokenId: number | null
+  entryId?: number
+  detail?: string
+  sentDetail?: string
   status: keyof typeof mailStatuses
   updatedAt: string | null
   jobId: number | null
@@ -46,6 +54,8 @@ export function queueRequest(queue: QueueProgress, action: QueueAction, plan?: C
 }
 
 export interface MailReport {
+  kind: MailKind
+  templateId?: string
   enabled: boolean
   rows: Delivery[]
   mailIntervalSeconds: number
@@ -54,21 +64,27 @@ export interface MailReport {
   pendingChecks: boolean
 }
 
-export function mailState(report: MailReport) {
+export function mailState(report: MailReport, expectedKind?: MailKind) {
+  const kind = report.kind ?? 'claim'
+  if (!Object.hasOwn(mailKinds, kind) || (expectedKind && expectedKind !== kind)) throw new Error('邮件类型不匹配')
   const rows = new Map<number, Delivery>()
-  for (const { id, tokenId, status, updatedAt, jobId, eligible, canRefresh } of report.rows) {
-    if (!Object.hasOwn(mailStatuses, status) || (status === 'unsent' && (!eligible || !validId(tokenId)))) continue
-    rows.set(id, { id, tokenId, status, updatedAt, jobId, eligible, canRefresh })
+  for (const { id, tokenId, entryId, detail, sentDetail, status, updatedAt, jobId, eligible, canRefresh } of report.rows) {
+    if (!Object.hasOwn(mailStatuses, status) || (kind === 'claim' && status === 'unsent' && (!eligible || !validId(tokenId)))) continue
+    rows.set(id, { id, tokenId, entryId, detail, sentDetail, status, updatedAt, jobId, eligible, canRefresh })
   }
   return {
-    enabled: report.enabled === true, rows, mailIntervalSeconds: report.mailIntervalSeconds, queue: report.queue,
+    kind, templateId: report.templateId, enabled: report.enabled === true, rows, mailIntervalSeconds: report.mailIntervalSeconds, queue: report.queue,
     cursor: report.cursor ?? '', pendingChecks: report.pendingChecks === true,
   }
 }
 export type MailState = ReturnType<typeof mailState>
 
-export function mailProgressPath(contestId: number, cursor: string) {
-  return '/events/' + contestId + '/mail/progress?cursor=' + encodeURIComponent(cursor)
+export function mailPath(contestId: number, kind: MailKind, action?: MailAction | ListAction | 'progress') {
+  return '/events/' + contestId + '/mail' + (action ? '/' + action : '') + (kind === 'claim' ? '' : '?kind=' + kind)
+}
+
+export function mailProgressPath(contestId: number, cursor: string, kind: MailKind = 'claim') {
+  return mailPath(contestId, kind, 'progress') + (kind === 'claim' ? '?' : '&') + 'cursor=' + encodeURIComponent(cursor)
 }
 
 export function mailPollDelay({ queue, enabled, pendingChecks }: MailState) {
@@ -77,14 +93,14 @@ export function mailPollDelay({ queue, enabled, pendingChecks }: MailState) {
   return queue.queued > 0 || pendingChecks ? 12000 : 0
 }
 
-// 仅保留当前筛选下仍对应同一码和同一发信任务的选手，不自动勾选新进入筛选范围的人。
+// 名单内容、兑换码或发信任务变化时取消勾选，不自动勾选新进入筛选范围的人。
 export function retainMailSelection(previous: MailState, next: MailState, visible: Participant[], selected: ReadonlySet<number>) {
   const kept = new Set<number>()
   for (const { id } of visible) {
     if (!selected.has(id)) continue
     const before = previous.rows.get(id)
     const after = next.rows.get(id)
-    if (before?.tokenId === after?.tokenId && before?.jobId === after?.jobId) kept.add(id)
+    if (before?.entryId === after?.entryId && before?.tokenId === after?.tokenId && before?.jobId === after?.jobId) kept.add(id)
   }
   return kept
 }
@@ -98,16 +114,23 @@ export function mailCounts(state: MailState, people: Participant[]) {
   return counts
 }
 
-function validId(id: number | null) {
-  return id !== null && Number.isSafeInteger(id) && id > 0
+function validId(id: number | null | undefined) {
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+}
+
+export function canManageEntry(state: MailState, row: Participant, action: 'edit' | 'remove') {
+  const entry = state.rows.get(row.id)
+  if (state.kind === 'claim' || !validId(row.id) || !entry || !validId(entry.entryId)) return false
+  return action === 'remove' ? entry.status === 'unsent' : entry.status !== 'queued' && entry.status !== 'sending'
 }
 
 export function canMail(state: MailState, row: Participant, action: MailAction) {
   const delivery = state.rows.get(row.id)
   if (!state.enabled || !delivery || !validId(row.id)) return false
   if (action === 'refresh') return delivery.canRefresh === true
-  if (delivery.eligible !== true || row.status !== 'issued' || !row.studentId) return false
-  if (action === 'send') return delivery.status === 'unsent' && validId(delivery.tokenId)
+  if (delivery.eligible !== true) return false
+  if (state.kind === 'claim' ? row.status !== 'issued' || !row.studentId : !validId(delivery.entryId)) return false
+  if (action === 'send') return delivery.status === 'unsent' && (state.kind !== 'claim' || validId(delivery.tokenId))
     && (state.queue?.id === 0 || validId(state.queue?.id))
   return validId(delivery.jobId) && ['accepted', 'delivered', 'failed', 'unknown', 'previous_address'].includes(delivery.status)
 }
@@ -125,19 +148,58 @@ export async function saveInterval(api: AdminApi, contestId: number, seconds: nu
   return result.mailIntervalSeconds
 }
 
-export function mailRequest(state: MailState, people: Participant[], action: MailAction) {
-  if (!people.length || people.length > mailBatchLimit || !people.every(row => canMail(state, row, action))) return
+function planFor(kind: MailKind, people: Participant[], action: MailAction | ListAction, state?: MailState) {
+  if (!people.length || people.length > mailBatchLimit) return
   const ids = people.map(row => row.id)
   if (new Set(ids).size !== ids.length) return
-  // 始终使用名单加载时的队列版本，进度轮询不能更新待确认请求。
-  const body = action === 'send' ? { ids, tokenIds: ids.map(id => state.rows.get(id)!.tokenId!), queueId: state.queue.id }
-    : action === 'resend' ? { ids, jobIds: ids.map(id => state.rows.get(id)!.jobId!) } : { ids }
-  return { action, body, reviewed: false, recipients: ids.length === 1 ? people[0].email : ids.length + ' 位选手' }
+  // 一并冻结核对内容和版本号，进度轮询不能更新待确认请求。
+  const body: { ids: number[]; entryIds?: number[]; queueId?: number; tokenIds?: number[]; jobIds?: number[] } = { ids }
+  if (state && action !== 'refresh') {
+    const { rows } = state
+    if (kind !== 'claim') body.entryIds = ids.map(id => rows.get(id)!.entryId!)
+    if (action === 'send') {
+      body.queueId = state.queue.id
+      if (kind === 'claim') body.tokenIds = ids.map(id => rows.get(id)!.tokenId!)
+    } else if (action === 'resend') body.jobIds = ids.map(id => rows.get(id)!.jobId!)
+  }
+  const recipients = people.map(({ id, name, studentId, email }) => {
+    const entry = state?.rows.get(id)
+    return { id, name, studentId, email, detail: entry?.detail ?? '', sentDetail: entry?.sentDetail }
+  })
+  const nextEventName = kind === 'promotion' && action === 'edit' ? recipients[0].detail : ''
+  return { action, kind, body, reviewed: false, recipients, nextEventName }
 }
 
-export type MailPlan = NonNullable<ReturnType<typeof mailRequest>>
+export type MailPlan = NonNullable<ReturnType<typeof planFor>>
+
+export function mailRequest(state: MailState, people: Participant[], action: MailAction) {
+  if (people.every(row => canMail(state, row, action))) return planFor(state.kind, people, action, state)
+}
+
+export function listRequest(kind: ListKind, people: Participant[], action: ListAction, state?: MailState) {
+  if (state && state.kind !== kind) return
+  if (action === 'add') {
+    if (people.every(row => validId(row.id) && !state?.rows.has(row.id))) return planFor(kind, people, action)
+    return
+  }
+  if (!state || (action === 'edit' && people.length !== 1)) return
+  if (people.every(row => canManageEntry(state, row, action))) return planFor(kind, people, action, state)
+}
+
+export function validMailDetail(value: string) {
+  const trimmed = value.trim()
+  return trimmed.length > 0 && [...trimmed].length <= 128 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)
+}
 
 export function mailSubmission(plan: MailPlan) {
-  if (plan.action !== 'resend') return plan.body
-  if (plan.reviewed === true) return { ...plan.body, confirmResend: true }
+  const { action, body, kind } = plan
+  if (action === 'resend') return plan.reviewed ? { ...body, confirmResend: true } : undefined
+  if (action !== 'add' && action !== 'edit') return body
+  if (kind === 'promotion') {
+    if (validMailDetail(plan.nextEventName)) return { ...body, nextEventName: plan.nextEventName.trim() }
+    return
+  }
+  if (plan.recipients.every(r => validMailDetail(r.detail))) {
+    return { ...body, awards: plan.recipients.map(r => r.detail.trim()) }
+  }
 }

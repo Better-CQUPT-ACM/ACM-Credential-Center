@@ -29,7 +29,7 @@ watch([() => props.mail, () => visible.value && !props.busy], ([state, polling],
   const delay = mailPollDelay(state)
   failed.value = false
   if (!polling || !delay) return
-  const path = mailProgressPath(props.contest.id, state.cursor)
+  const path = mailProgressPath(props.contest.id, state.cursor, state.kind)
   const controller = new AbortController()
   const { signal } = controller
   async function poll() {
@@ -38,7 +38,7 @@ watch([() => props.mail, () => visible.value && !props.busy], ([state, polling],
       if (signal.aborted) return
       failed.value = false
       if (report) {
-        emit('sync', state, mailState(report))
+        emit('sync', state, mailState(report, state.kind))
         return
       }
     } catch {
@@ -65,6 +65,7 @@ function control(action: QueueAction) {
 
 <template>
   <section v-if="queue.total" class="mail-progress" aria-label="本轮邮件进度">
+    <p class="muted">本场所有通知共用队列。暂停、继续和取消会影响全部类型的邮件。</p>
     <div class="row spread">
       <div class="row">
         <strong>本轮已处理 {{ queue.processed }} / {{ queue.total }}（{{ processedPercent(queue) }}%）</strong>
@@ -85,11 +86,11 @@ function control(action: QueueAction) {
   </section>
   <small v-if="failed" class="error" role="status">邮件状态更新失败，稍后自动重试。</small>
   <Modal v-if="cancel" title="取消发送" :busy="busy" @close="cancel = undefined">
-    <p>当前赛事「{{ contest.name }}」有 {{ cancel.count }} 人的邮件待发送。取消范围不受名单筛选影响。</p>
+    <p>当前赛事「{{ contest.name }}」有 {{ cancel.count }} 封邮件待发送。取消范围包括本场全部类型的通知，不受名单筛选影响。</p>
     <p class="error">仅取消仍在排队的邮件。发送中或已提交腾讯云 SES 的邮件无法撤回。</p>
     <p v-if="stale" class="error" role="alert">队列已变化，请关闭后重新核对。</p>
     <label v-else class="row">
-      <input v-model="cancel.reviewed" type="checkbox" :disabled="busy" />已核对人数，确认取消待发邮件
+      <input v-model="cancel.reviewed" type="checkbox" :disabled="busy" />已核对数量，确认取消待发邮件
     </label>
     <div class="row end">
       <button :disabled="busy" @click="cancel = undefined">返回</button>
