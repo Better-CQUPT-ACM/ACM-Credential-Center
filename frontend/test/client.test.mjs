@@ -486,7 +486,7 @@ test('加入名单只提交名单资料，晋级目标统一填写，奖项按�
   assert.equal(validMailDetail('🏆'.repeat(128)), true)
 })
 
-test('未配置邮件时可单独编辑名单，可单人或批量移出未发记录，禁止错用名单类型和版本', () => {
+test('未配置邮件时可编辑和移出名单，禁止错用名单类型和版本', () => {
   const state = mailState({ kind: 'award', enabled: false, rows: results })
   assert.equal(listRequest('award', entrants, 'add', state), undefined)
   assert.equal(listRequest('award', entrants, 'edit', state), undefined)
@@ -505,14 +505,31 @@ test('未配置邮件时可单独编辑名单，可单人或批量移出未发�
   assert.equal(promotion.nextEventName, '复赛')
   promotion.nextEventName = '决赛'
   assert.deepEqual(mailSubmission(promotion), { ids: [12], entryIds: [112], nextEventName: '决赛' })
-  for (const status of Object.keys(mailStatuses)) {
-    state.rows.get(12).status = status
-    assert.equal(canManageEntry(state, person, 'edit'), !['queued', 'sending'].includes(status))
-    assert.equal(canManageEntry(state, person, 'remove'), status === 'unsent')
-    assert.equal(!!listRequest('award', entrants, 'remove', state), status === 'unsent')
-  }
   state.rows.get(12).entryId = undefined
   assert.equal(listRequest('award', [person], 'edit', state), undefined)
+  assert.equal(listRequest('award', entrants, 'remove', state), undefined)
+})
+
+test('晋级和获奖均可单人、批量移出已发记录，混选排队中或发送中的选手时整批拦截', () => {
+  const [person] = entrants
+  for (const kind of ['promotion', 'award']) {
+    const state = mailState({ kind, enabled: true, rows: results })
+    for (const status of Object.keys(mailStatuses)) {
+      Object.assign(state.rows.get(person.id), { status, jobId: status === 'unsent' ? null : 42 })
+      const allowed = !['queued', 'sending'].includes(status)
+      assert.equal(canManageEntry(state, person), allowed)
+      assert.equal(!!listRequest(kind, [person], 'edit', state), allowed)
+      const single = listRequest(kind, [person], 'remove', state)
+      const batch = listRequest(kind, entrants, 'remove', state)
+      assert.equal(!!single, allowed)
+      assert.equal(!!batch, allowed)
+      if (allowed) {
+        assert.deepEqual(mailSubmission(single), { ids: [12], entryIds: [112] })
+        assert.deepEqual(mailSubmission(batch), { ids: [12, 5], entryIds: [112, 105] })
+      }
+    }
+  }
+  assert.equal(canManageEntry(mailState({ kind: 'claim', rows: results }), person), false)
 })
 
 test('名单发送只提交选手、名单和队列版本，资格与兑换码、领取截止和领取状态无关', () => {

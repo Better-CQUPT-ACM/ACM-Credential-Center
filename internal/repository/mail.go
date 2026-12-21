@@ -41,11 +41,11 @@ func currentDelivery(db *gorm.DB) clause.Expression {
 }
 
 func currentJobs(db *gorm.DB, eid int64, kind string) *gorm.DB {
-	jobs := eventJobs(db, eid, "").Where(&mailJob{Kind: kind})
 	if kind == model.MailClaim {
-		jobs = jobs.Where(currentDelivery(db))
+		return eventJobs(db, eid, "").Where(&mailJob{Kind: kind}).Where(currentDelivery(db))
 	}
-	return jobs
+	return db.Model(&mailJob{}).Where(&mailJob{Kind: kind}).
+		Where(inQuery("person_id", mailEntries(db, eid, kind).Select("person_id")))
 }
 
 // A token may have been revoked or its participant deleted after enqueueing.

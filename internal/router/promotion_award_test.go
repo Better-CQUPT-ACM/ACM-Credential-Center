@@ -136,6 +136,60 @@ func TestPromotionAndAwardDelivery(t *testing.T) {
 	}
 }
 
+func TestRemoveNoticesAfterDelivery(t *testing.T) {
+	f := setupEvent(t)
+	app, sent := f.recordNotices()
+	status(t, f.upload(t, "list.csv", []byte(sheetCSV), "false"), 200)
+	f.codes(t, "issue", "1")
+	promotion := f.addNotices(t, model.MailPromotion, `{"ids":[1,2],"nextEventName":"复赛"}`, 2)
+	first, second := *promotion.Rows[0].EntryID, *promotion.Rows[1].EntryID
+	f.copyPeople(t, fmt.Sprintf(`{"ids":[1],"kind":"promotion","entryIds":[%d],"newEvent":%s}`, first, newFinal), 1, 0)
+	before, copied := f.get(t, "events/1/participants"), f.get(t, "events/2/participants")
+	status(t, f.mailAction("send?kind=promotion", noticeBatch(promotion, 1)), 202)
+	award := f.addNotices(t, model.MailAward, `{"ids":[1],"awards":["一等奖"]}`, 1)
+	status(t, f.mailAction("interval", `{"seconds":1}`), 200)
+	status(t, f.mailAction("send?kind=award", noticeBatch(award, 1)), 202)
+
+	remove := fmt.Sprintf(`{"ids":[2,1],"entryIds":[%d,%d]}`, second, first)
+	status(t, f.mailAction("remove?kind=promotion", remove), 400)
+	if len(f.noticeReport(t, model.MailPromotion).Rows) != 2 {
+		t.Fatal("a mixed batch partially removed an unsent notice")
+	}
+	f.runMail(t, app)
+	prior := f.notice(t, model.MailPromotion, 1, model.MailAccepted)
+	f.notice(t, model.MailAward, 1, model.MailAccepted)
+	status(t, f.mailAction("refresh?kind=award", `{"ids":[1]}`), 202)
+	f.notice(t, model.MailAward, 1, model.MailDelivered)
+	queue := f.progress(t)
+	status(t, f.mailAction("remove?kind=award", fmt.Sprintf(`{"ids":[1],"entryIds":[%d]}`, *award.Rows[0].EntryID)), 200)
+	if len(f.noticeReport(t, model.MailAward).Rows) != 0 || len(f.noticeReport(t, model.MailPromotion).Rows) != 2 {
+		t.Fatal("removing a delivered award changed the wrong list")
+	}
+	status(t, f.mailAction("remove?kind=promotion", remove), 200)
+	status(t, f.mailAction("refresh?kind=promotion", `{"ids":[1]}`), 400)
+	if len(f.noticeReport(t, model.MailPromotion).Rows) != 0 || f.progress(t) != queue ||
+		f.get(t, "events/1/participants") != before || f.get(t, "events/2/participants") != copied ||
+		rowCount(t, f.db.Table("mail_jobs")) != 2 || rowCount(t, f.db.Table("claim_tokens")) != 1 {
+		t.Fatal("removing notices changed participants, copies, codes, or delivery history")
+	}
+	if audit := f.get(t, "audit"); !strings.Contains(audit, "移出晋级名单") || !strings.Contains(audit, "移出获奖名单") {
+		t.Fatal("missing removal audit")
+	}
+
+	status(t, f.mailAction("add?kind=promotion", `{"ids":[1],"nextEventName":"决赛"}`), 200)
+	current := f.notice(t, model.MailPromotion, 1, model.MailAccepted)
+	if *current.EntryID == first || *current.JobID != *prior.JobID || current.SentDetail != "复赛" || current.Detail != "决赛" {
+		t.Fatal("re-adding a notice lost the receipt or reused the entry version")
+	}
+	status(t, f.mailAction("remove?kind=promotion", fmt.Sprintf(`{"ids":[1],"entryIds":[%d]}`, first)), 400)
+	status(t, f.mailAction("send?kind=promotion", noticeBatch(f.noticeReport(t, model.MailPromotion), 1)), 400)
+	if len(sent) != 2 || f.progress(t) != queue {
+		t.Fatal("re-adding a notice triggered a duplicate send")
+	}
+	resend := fmt.Sprintf(`{"ids":[1],"entryIds":[%d],"jobIds":[%d],"confirmResend":true}`, *current.EntryID, *current.JobID)
+	status(t, f.mailAction("resend?kind=promotion", resend), 202)
+}
+
 func TestNoticeListsWithoutMail(t *testing.T) {
 	f := setupEvent(t)
 	status(t, f.upload(t, "list.csv", []byte(sheetCSV), "false"), 200)
@@ -289,6 +343,7 @@ func TestMailOnlyDispatchesConfiguredKinds(t *testing.T) {
 	if err != nil || id != *f.notice(t, model.MailPromotion, 1, model.MailSending).JobID {
 		t.Fatal("an unconfigured template blocked delivery of a configured one")
 	}
+	status(t, f.mailAction("remove?kind=promotion", fmt.Sprintf(`{"ids":[1],"entryIds":[%d]}`, *promotion.Rows[0].EntryID)), 400)
 	if f.notice(t, model.MailAward, 1, model.MailQueued).Detail != "一等奖" {
 		t.Fatal("skipping an unavailable template lost the queued award")
 	}

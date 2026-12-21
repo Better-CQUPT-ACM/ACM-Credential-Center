@@ -66,16 +66,15 @@ func (t *Tx) ChangeMailList(eid int64, kind, action string, r model.MailRequest)
 		if _, err := t.selectedEntries(eid, kind, r); err != nil {
 			return err
 		}
-		jobs := currentJobs(t.tx, eid, kind).Where(clause.Eq{Column: "person_id", Value: r.IDs})
-		if action == "edit" {
-			jobs = jobs.Where(clause.Eq{Column: "status", Value: []string{model.MailQueued, model.MailSending}})
-		}
+		// Keep the last delivery independent of membership, including after re-adding a person.
+		jobs := currentJobs(t.tx, eid, kind).Where(clause.Eq{Column: "person_id", Value: r.IDs}).
+			Where(clause.Eq{Column: "status", Value: []string{model.MailQueued, model.MailSending}})
 		var count int64
 		if err := jobs.Count(&count).Error; err != nil {
 			return err
 		}
 		if count != 0 {
-			return mailChanged
+			return model.Invalid("所选通知仍在排队或发送中，请等发送结束后再操作")
 		}
 		if err := t.tx.Delete(&mailEntry{}, r.EntryIDs).Error; err != nil || action == "remove" {
 			return err

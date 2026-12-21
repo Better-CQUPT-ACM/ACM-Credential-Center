@@ -119,10 +119,10 @@ function validId(id: number | null | undefined) {
   return typeof id === 'number' && Number.isSafeInteger(id) && id > 0
 }
 
-export function canManageEntry(state: MailState, row: Participant, action: 'edit' | 'remove') {
+export function canManageEntry(state: MailState, row: Participant) {
   const entry = state.rows.get(row.id)
   if (state.kind === 'claim' || !validId(row.id) || !entry || !validId(entry.entryId)) return false
-  return action === 'remove' ? entry.status === 'unsent' : entry.status !== 'queued' && entry.status !== 'sending'
+  return entry.status !== 'queued' && entry.status !== 'sending'
 }
 
 export function canMail(state: MailState, row: Participant, action: MailAction) {
@@ -184,7 +184,7 @@ export function listRequest(kind: ListKind, people: Participant[], action: ListA
     return
   }
   if (!state || (action === 'edit' && people.length !== 1)) return
-  if (people.every(row => canManageEntry(state, row, action))) return planFor(kind, people, action, state)
+  if (people.every(row => canManageEntry(state, row))) return planFor(kind, people, action, state)
 }
 
 export function validMailDetail(value: string) {

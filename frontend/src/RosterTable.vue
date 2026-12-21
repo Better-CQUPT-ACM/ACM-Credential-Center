@@ -8,6 +8,7 @@ const columns = computed(() => props.mail ? mailColumns : profileColumns)
 const detailLabel = computed(() => listDetail(props.mail))
 const roster = computed(() => props.rows.map(row => ({
   row, identity: row.studentId || row.email, delivery: 'id' in row ? props.mail?.rows.get(row.id) : undefined,
+  manageable: props.mail && 'id' in row && canManageEntry(props.mail, row),
 })))
 const selected = defineModel<Set<number>>()
 const all = defineModel<boolean>('all')
@@ -38,7 +39,7 @@ defineEmits<{
       </tr>
     </thead>
     <tbody>
-      <tr v-for="{ row, identity, delivery } in roster" :key="'id' in row ? row.id : row.studentId"
+      <tr v-for="{ row, identity, delivery, manageable } in roster" :key="'id' in row ? row.id : row.studentId"
         :tabindex="selected ? undefined : 0">
         <td v-if="selected && 'id' in row" class="row-select">
           <input v-model="selected" type="checkbox" :aria-label="'选择 ' + identity" :value="row.id" :disabled="busy" />
@@ -58,7 +59,7 @@ defineEmits<{
             </td>
             <td v-if="mail.showDelivery" data-label="更新时间">{{ delivery?.updatedAt ? dateText(delivery.updatedAt) : '—' }}</td>
             <td v-if="!picker" class="row-actions">
-              <button v-if="canManageEntry(mail, row, 'edit')" class="ghost" :disabled="busy"
+              <button v-if="manageable" class="ghost" :disabled="busy"
                 :aria-label="'编辑' + detailLabel + ' ' + identity" @click="$emit('entry', 'edit', row)">
                 {{ mail.kind === 'award' ? '编辑奖项' : '编辑赛事名' }}
               </button>
@@ -66,7 +67,8 @@ defineEmits<{
                 <button v-if="canMail(mail, row, mode)" class="ghost" :disabled="busy"
                   :aria-label="label + ' ' + identity" @click="$emit('mail', mode, row)">{{ label }}</button>
               </template>
-              <button v-if="canManageEntry(mail, row, 'remove')" class="ghost danger" :disabled="busy"
+              <button v-if="detailLabel" class="ghost danger" :disabled="busy || !manageable"
+                :title="manageable ? undefined : '排队中或发送中的通知暂时无法移出'"
                 :aria-label="'移出名单 ' + identity" @click="$emit('entry', 'remove', row)">移出</button>
             </td>
           </template>

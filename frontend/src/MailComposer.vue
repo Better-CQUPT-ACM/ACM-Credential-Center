@@ -48,7 +48,7 @@ function focusMissing() {
     <div v-if="writing || action === 'remove'" class="list-note">
       <Info />
       <p v-if="writing"><template v-if="action === 'add' && selectedCount > plan.recipients.length">已跳过名单内的 {{ selectedCount - plan.recipients.length }} 人，原有内容保留。</template>保存名单不会发送邮件。请在「{{ mailKinds[plan.kind] }}」中核对后发送。</p>
-      <p v-else>将从{{ listName }}中移出以下选手，并清除对应的{{ detailLabel }}。本场报名资料会保留。</p>
+      <p v-else>仅从本场{{ listName }}移出以下选手，保留报名资料和投递记录，其他名单和赛事不受影响。已发邮件无法撤回。</p>
     </div>
     <label v-if="writing && promotion" class="field">
       {{ detailLabel }}

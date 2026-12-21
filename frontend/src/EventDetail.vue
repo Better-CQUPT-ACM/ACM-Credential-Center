@@ -37,8 +37,7 @@ const interval = ref(props.contest.mailIntervalSeconds ?? 3)
 const seconds = ref<number | ''>(interval.value)
 const stats = computed(() => summary(rows.value))
 const remaining = computed(() => visible.value.filter(row => row.status !== 'claimed').length)
-const canRemove = computed(() => !!list.value && chosen.value.length > 0 && chosen.value.length <= mailBatchLimit &&
-  chosen.value.every(row => canManageEntry(mail.value!, row, 'remove')))
+const removalBlocked = computed(() => chosen.value.some(row => !canManageEntry(mail.value!, row)))
 const copying = ref<'import' | 'copy'>()
 const enrollment = shallowRef<{ mode: 'file' | 'single'; person?: Participant }>()
 const action = shallowRef<{ mode: Operation; people: Participant[] }>()
@@ -170,7 +169,7 @@ async function submitMail(plan: MailPlan) {
     const { count } = await props.api<{ count: number }>(mailPath(props.contest.id, plan.kind, plan.action), body)
     if (count !== plan.body.ids.length) throw new Error()
     if (plan.action === 'add' && plan.kind !== 'claim') {
-      changeTab(plan.kind, count + ' 人已加入' + listNames[plan.kind] + '，尚未发送邮件。')
+      changeTab(plan.kind, count + ' 人已加入' + listNames[plan.kind] + '，本次未发送邮件。')
       return
     }
     if (plan.action === 'edit') message = '名单已更新，未发送邮件。'
@@ -298,7 +297,10 @@ function exportUnclaimed() {
         <button v-if="list" :disabled="busy" @click="changeTab('roster')"><ListPlus />从选手名单添加</button>
       </div>
       <template #selected>
-        <button v-if="canRemove" class="danger" :disabled="busy" @click="manageEntry('remove')">移出名单</button>
+        <template v-if="list">
+          <button class="danger" :disabled="busy || chosen.length > mailBatchLimit || removalBlocked" @click="manageEntry('remove')">移出名单</button>
+          <small v-if="removalBlocked" class="muted">请先取消勾选排队中或发送中的选手。</small>
+        </template>
         <template v-if="mail?.enabled">
           <button v-for="(label, mode) in mailActions" :key="mode" :class="{ primary: mode === 'send' }"
             :disabled="busy || chosen.length > mailBatchLimit || !chosen.every(row => canMail(mail!, row, mode))"
