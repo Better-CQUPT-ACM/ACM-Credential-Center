@@ -96,8 +96,6 @@ function focusMissing() {
 
 <style scoped>
 .mail-composer { width: min(calc(100% - 32px), 600px) }
-.list-note { display: flex; gap: 8px; align-items: start; padding: 10px 12px; border-radius: 8px; background: var(--muted) }
-.list-note svg { margin-top: 3px }
 .result { display: grid; gap: 2px }
 ul { list-style: none; padding: 0; margin: 0; overflow: auto; max-height: 40dvh; border: 1px solid var(--border); border-radius: 10px }
 li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 12px }

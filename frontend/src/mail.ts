@@ -74,6 +74,7 @@ export function mailState(report: MailReport, expectedKind?: MailKind) {
   }
   return {
     kind, templateId: report.templateId, enabled: report.enabled === true, rows, mailIntervalSeconds: report.mailIntervalSeconds, queue: report.queue,
+    showDelivery: report.enabled === true || report.rows.some(row => row.jobId),
     cursor: report.cursor ?? '', pendingChecks: report.pendingChecks === true,
   }
 }

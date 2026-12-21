@@ -41,6 +41,16 @@ export function contestChanges(draft: Required<ContestDetails>, original?: Requi
   return changes
 }
 
+export function contestPayload(draft: Required<ContestDetails>, contest?: ContestDetails) {
+  const body = contestChanges(draft, contest && contestDraft(contest))
+  const start = new Date(body.startsAt ?? contest?.startsAt ?? '')
+  const end = new Date(body.endsAt ?? contest?.endsAt ?? '')
+  if (!draft.name || !(start < end)) return
+  if (body.startsAt !== undefined) body.startsAt = start.toISOString()
+  if (body.endsAt !== undefined) body.endsAt = end.toISOString()
+  return body
+}
+
 export function windowStatus(contest: Contest, now: number) {
   if (now < Date.parse(contest.startsAt)) return '未开始'
   return now < Date.parse(contest.endsAt) ? '领取中' : '已截止'
@@ -49,7 +59,14 @@ export function windowStatus(contest: Contest, now: number) {
 export const profileColumns = {
   name: '姓名', studentId: '学号', email: '邮箱', category: '类别', college: '学院', examRoom: '考场号',
 }
+const { name, studentId, email } = profileColumns
+export const mailColumns = { name, studentId, email }
+export const listNames = { promotion: '晋级名单', award: '获奖名单' }
+export function detailLabel(mail?: MailState) {
+  return mail?.kind === 'promotion' ? '下一场赛事' : mail?.kind === 'award' ? '奖项' : ''
+}
 const profileKeys = Object.keys(profileColumns) as (keyof typeof profileColumns)[]
+const mailKeys = Object.keys(mailColumns) as (keyof typeof mailColumns)[]
 
 export type Profile = Record<keyof typeof profileColumns, string>
 export interface Participant extends Profile {
@@ -101,28 +118,48 @@ export function credentialState({ hasAccount, hasPassword }: Participant) {
   return hasAccount ? (hasPassword ? 'complete' : 'noPassword') : (hasPassword ? 'noAccount' : 'empty')
 }
 
-export type Filters = Record<keyof Profile, string | null> & { query: string; status: string; mail: string; credentials: string }
+type TextField = keyof Profile | 'detail'
+export type Filters = Record<TextField, string | null> & { query: string; status: string; mail: string; credentials: string }
 
 export function emptyFilters(): Filters {
-  return { ...profile({}), query: '', status: '', mail: '', credentials: '' }
+  return { ...profile({}), detail: '', query: '', status: '', mail: '', credentials: '' }
 }
 
-export function filterOptions(rows: Participant[]) {
+function textFields(mail?: MailState): TextField[] {
+  if (!mail) return profileKeys
+  return mail.kind === 'claim' ? mailKeys : ['detail', ...mailKeys]
+}
+
+function fieldValue(row: Participant, key: TextField, mail?: MailState) {
+  return key === 'detail' ? mail?.rows.get(row.id)?.detail ?? '' : row[key]
+}
+
+export function filterOptions(rows: Participant[], mail?: MailState) {
   const collator = new Intl.Collator('zh-CN', { numeric: true })
-  return profileKeys.map(key => {
-    const values = new Set(rows.map(row => row[key]))
+  return textFields(mail).map(key => {
+    const values = new Set(rows.map(row => fieldValue(row, key, mail)))
     const missing = values.delete('')
-    return { key, label: profileColumns[key], more: requiredField(key), missing, values: [...values].sort(collator.compare) }
+    const label = key === 'detail' ? detailLabel(mail) : profileColumns[key]
+    return { key, label, missing, values: [...values].sort(collator.compare) }
   })
 }
 
 export function filterRoster(rows: Participant[], filters: Filters, mail?: MailState) {
   const needle = filters.query.trim().toLowerCase()
+  const fields = textFields(mail)
+  const active = fields.filter(key => filters[key] !== '')
   return rows.filter(row => (!filters.status || (filters.status === 'unclaimed' ? row.status !== 'claimed' : row.status === filters.status))
     && (!filters.credentials || credentialState(row) === filters.credentials)
     && (!filters.mail || (mail?.rows.get(row.id)?.status ?? 'none') === filters.mail)
-    && profileKeys.every(key => filters[key] === '' || (row[key] || null) === filters[key])
-    && (!needle || profileKeys.some(key => row[key].toLowerCase().includes(needle))))
+    && active.every(key => (fieldValue(row, key, mail) || null) === filters[key])
+    && (!needle || fields.some(key => fieldValue(row, key, mail).toLowerCase().includes(needle))))
+}
+
+export function copySelection(people: Participant[], mail?: MailState) {
+  const ids = people.map(row => row.id)
+  if (!mail) return { ids }
+  if (mail.kind === 'claim') throw new Error('账号通知不能作为复制来源')
+  return { ids, kind: mail.kind, entryIds: ids.map(id => mail.rows.get(id)!.entryId!) }
 }
 
 export function selectMatching(rows: Participant[], checked: boolean) {

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, ListPlus, Pencil, RefreshCw, Search } from '@lucide/vue'
+import { ArrowLeft, ListPlus, Pencil, RefreshCw } from '@lucide/vue'
 import { type AdminApi, explain, RequestError } from './api'
-import { canMail, mailActions, mailBatchLimit, mailCounts, mailFilters, mailKinds, mailPath, mailRequest, mailState, mailSubmission, retainMailSelection,
+import { canMail, mailActions, mailBatchLimit, mailCounts, mailFilters, mailKinds, mailPath, mailRequest, mailSubmission, retainMailSelection,
   canManageEntry, listRequest, saveInterval, validInterval,
   type ListKind, type MailAction, type MailPlan, type MailReport, type MailState, type QueueAction } from './mail'
 import Enrollment from './Enrollment.vue'
+import CopyParticipants from './CopyParticipants.vue'
 import CredentialGenerator from './CredentialGenerator.vue'
 import CredentialExport from './CredentialExport.vue'
 import EventForm from './EventForm.vue'
@@ -15,8 +16,9 @@ import Modal from './Modal.vue'
 import RosterAction from './RosterAction.vue'
 import RosterTable from './RosterTable.vue'
 import RosterToolbar from './RosterToolbar.vue'
-import { dateText, download, emptyFilters, filterOptions, filterRoster, participant, selectMatching,
-  statuses, summary, unclaimedCsv, type Contest, type ContestDetails, type Operation, type Participant } from './roster'
+import { dateText, download, emptyFilters, listNames, summary, unclaimedCsv,
+  type Contest, type ContestDetails, type Operation, type Participant } from './roster'
+import { rosterRequests, useRoster } from './useRoster'
 
 const props = defineProps<{ api: AdminApi; contest: Contest }>()
 const emit = defineEmits<{ back: []; templates: []; updated: [details: ContestDetails] }>()
@@ -24,11 +26,8 @@ const endpoint = '/events/' + props.contest.id
 const editing = ref(false)
 const tabs = { roster: '选手名单', ...mailKinds }
 const tab = ref<keyof typeof tabs>('roster')
-const rows = shallowRef<Participant[]>([])
-const mail = shallowRef<MailState>()
-const listNames = { promotion: '晋级名单', award: '获奖名单' }
+const { rows, mail, filters, members, options, visible, selected, chosen, selectAll } = useRoster()
 const list = computed(() => tab.value === 'promotion' || tab.value === 'award' ? tab.value : undefined)
-const members = computed(() => list.value ? rows.value.filter(row => mail.value?.rows.has(row.id)) : rows.value)
 const showSending = computed(() => mail.value?.enabled && (!list.value || members.value.length > 0))
 const counts = computed(() => mail.value ? mailCounts(mail.value, members.value) : {})
 const pendingMail = ref<MailPlan>()
@@ -37,20 +36,10 @@ watch(pendingMail, () => { listError.value = '' })
 const interval = ref(props.contest.mailIntervalSeconds ?? 3)
 const seconds = ref<number | ''>(interval.value)
 const stats = computed(() => summary(rows.value))
-const filters = ref(emptyFilters())
-const more = ref(false)
-const options = computed(() => filterOptions(members.value))
-const controls = computed(() => options.value.filter(item => !item.more || more.value || filters.value[item.key] !== ''))
-const visible = computed(() => filterRoster(members.value, filters.value, mail.value))
 const remaining = computed(() => visible.value.filter(row => row.status !== 'claimed').length)
-const selected = ref(new Set<number>())
-const chosen = computed(() => visible.value.filter(row => selected.value.has(row.id)))
 const canRemove = computed(() => !!list.value && chosen.value.length > 0 && chosen.value.length <= mailBatchLimit &&
   chosen.value.every(row => canManageEntry(mail.value!, row, 'remove')))
-const selectAll = computed({
-  get: () => !!visible.value.length && chosen.value.length === visible.value.length,
-  set: checked => { selected.value = selectMatching(visible.value, checked) },
-})
+const copying = ref<'import' | 'copy'>()
 const enrollment = shallowRef<{ mode: 'file' | 'single'; person?: Participant }>()
 const action = shallowRef<{ mode: Operation; people: Participant[] }>()
 const exporting = ref(false)
@@ -61,10 +50,18 @@ const deleting = ref(false)
 const confirmation = ref('')
 const deleteError = ref('')
 
-watch(filters, () => {
-  selected.value.clear()
-  action.value = pendingMail.value = undefined
-}, { deep: true })
+function copied(message: string) {
+  const importing = copying.value === 'import'
+  copying.value = undefined
+  if (importing) {
+    filters.value = emptyFilters()
+    load(message)
+  } else {
+    selected.value.clear()
+    error.value = ''
+    notice.value = message
+  }
+}
 
 function syncMail(previous: MailState, next: MailState) {
   if (mail.value !== previous || busy.value || tab.value !== next.kind) return
@@ -82,16 +79,12 @@ async function load(message = '', failure = '') {
   selected.value.clear()
   error.value = failure
   notice.value = message
-  const kind = tab.value
-  const [roster, report] = await Promise.allSettled([
-    props.api<Participant[]>(endpoint + '/participants').then(rows => rows.map(participant)),
-    kind === 'roster' ? undefined : props.api<MailReport>(mailPath(props.contest.id, kind)).then(data => mailState(data, kind)),
-  ])
+  const [roster, report] = await Promise.allSettled(rosterRequests(props.api, props.contest.id, tab.value))
   rows.value = roster.status === 'fulfilled' ? roster.value : []
   mail.value = report.status === 'fulfilled' ? report.value : undefined
   const current = mail.value?.mailIntervalSeconds
   if (validInterval(current)) seconds.value = interval.value = current
-  if (!mail.value) filters.value.mail = ''
+  if (!mail.value?.showDelivery) filters.value.mail = ''
   if (roster.status === 'rejected') error.value = explain(roster.reason)
   busy.value = false
 }
@@ -101,7 +94,6 @@ function changeTab(next: keyof typeof tabs, message = '') {
   if (tab.value === next) return
   tab.value = next
   filters.value = emptyFilters()
-  more.value = false
   seconds.value = interval.value
   mail.value = undefined
   load(message)
@@ -297,51 +289,23 @@ function exportUnclaimed() {
     <button class="primary" @click="changeTab('roster')">去选择选手</button>
   </section>
   <section v-else-if="tab === 'roster' || (list ? mail && members.length : mail?.enabled)" class="card roster-card">
-    <RosterToolbar v-if="tab === 'roster'" v-model="filters" :options="options" :busy="busy" :chosen="chosen"
-      :total="rows.length" :matched="visible.length" :remaining="remaining" @clear="selected.clear()" @operate="operate"
-      @list="addToList" @credentials="exporting = true" @unclaimed="exportUnclaimed" @enroll="enrollment = { mode: $event }" />
-    <div v-else class="stack toolbar">
-      <div v-if="list" class="row spread">
-        <h2>{{ listNames[list] }} <span class="badge">{{ members.length }} 人</span></h2>
-        <button :disabled="busy" @click="changeTab('roster')"><ListPlus />从选手名单添加</button>
+    <RosterToolbar :key="tab" v-model="filters" :options="options" :busy="busy" :chosen="chosen" :mail="mail"
+      :total="members.length" :matched="visible.length" :remaining="remaining" @clear="selected.clear()" @operate="operate"
+      @list="addToList" @credentials="exporting = true" @unclaimed="exportUnclaimed" @enroll="enrollment = { mode: $event }"
+      @copy="copying = 'copy'" @import-contest="copying = 'import'">
+      <div class="row list-tools">
+        <span class="muted">{{ list ? listNames[list] : '账号通知' }} {{ members.length }} 人</span>
+        <button v-if="list" :disabled="busy" @click="changeTab('roster')"><ListPlus />从选手名单添加</button>
       </div>
-      <div class="row spread">
-        <div class="row">
-          <label class="row">
-            <input v-model="selectAll" type="checkbox" aria-label="全选当前筛选结果" :disabled="busy || !visible.length"
-              :indeterminate="!!chosen.length && !selectAll" />
-            全选 {{ visible.length }} 人
-          </label>
-          <span class="muted">已选 {{ chosen.length }} 人</span>
-        </div>
-        <div v-if="chosen.length" class="row">
-          <button v-if="canRemove" class="danger" :disabled="busy" @click="manageEntry('remove')">移出名单</button>
-          <template v-if="mail?.enabled">
-            <button v-for="(label, mode) in mailActions" :key="mode" :class="{ primary: mode === 'send' }"
-              :disabled="busy || chosen.length > mailBatchLimit || !chosen.every(row => canMail(mail!, row, mode))"
-              @click="prepareMail(mode)">批量{{ label }}</button>
-          </template>
-        </div>
-      </div>
-      <div class="row roster-filters">
-        <div class="search">
-          <Search />
-          <input v-model="filters.query" type="search" aria-label="搜索选手信息" placeholder="搜索姓名、学号、邮箱等" autocomplete="off" />
-        </div>
-        <select v-for="option in controls" :key="option.key" v-model="filters[option.key]" :aria-label="'筛选' + option.label">
-          <option value="">全部{{ option.label }}</option>
-          <option v-if="option.missing" :value="null">未填{{ option.label }}</option>
-          <option v-for="value in option.values" :key="value" :value="value">{{ value }}</option>
-        </select>
-        <select v-if="tab === 'claim'" v-model="filters.status" aria-label="筛选状态">
-          <option value="">兑换码状态</option>
-          <option value="unclaimed">未领取</option>
-          <option v-for="(label, status) in statuses" :key="status" :value="status">{{ label }}</option>
-        </select>
-        <button :aria-expanded="more" @click="more = !more">{{ more ? '收起筛选' : '更多筛选' }}</button>
-        <button v-if="Object.values(filters).some(value => value !== '')" class="ghost" @click="filters = emptyFilters()">清除筛选</button>
-      </div>
-    </div>
+      <template #selected>
+        <button v-if="canRemove" class="danger" :disabled="busy" @click="manageEntry('remove')">移出名单</button>
+        <template v-if="mail?.enabled">
+          <button v-for="(label, mode) in mailActions" :key="mode" :class="{ primary: mode === 'send' }"
+            :disabled="busy || chosen.length > mailBatchLimit || !chosen.every(row => canMail(mail!, row, mode))"
+            @click="prepareMail(mode)">批量{{ label }}</button>
+        </template>
+      </template>
+    </RosterToolbar>
     <div v-if="visible.length" class="table-card">
       <RosterTable v-model="selected" v-model:all="selectAll" :rows="visible" :busy="busy"
         :mail="mail" @edit="enrollment = { mode: 'single', person: $event }" @operate="operate" @mail="prepareMail" @entry="manageEntry" />
@@ -350,6 +314,8 @@ function exportUnclaimed() {
   </section>
   <Enrollment v-if="enrollment" v-bind="enrollment" :contest="contest" :api="api"
     @close="enrollment = undefined" @complete="filters = emptyFilters(); load($event)" />
+  <CopyParticipants v-if="copying" :contest="contest" :api="api" :people="copying === 'copy' ? chosen : undefined" :mail="mail"
+    @close="copying = undefined" @complete="copied" />
   <CredentialExport v-if="exporting" :contest="contest" :api="api" :rows="rows" :chosen="chosen"
     @close="exporting = false" @complete="exporting = false; notice = $event" />
   <CredentialGenerator v-if="action?.mode === 'generate'" :people="action.people" :contest="contest" :api="api"
@@ -377,4 +343,5 @@ function exportUnclaimed() {
 <style scoped>
 .setup-notice { padding: 12px 16px; border-radius: 10px; background: var(--muted) }
 .empty button { margin-top: 18px }
+.list-tools { margin-left: auto }
 </style>

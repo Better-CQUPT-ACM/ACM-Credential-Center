@@ -135,7 +135,7 @@ func Security(cfg *config.Config) gin.HandlerFunc {
 			mailAction := c.FullPath() == "/api/admin/events/:id/mail/:action"
 			if upload || mailAction && c.Param("action") == "add" && c.Query("kind") == model.MailAward {
 				size = 5 << 20
-			} else if mailAction {
+			} else if mailAction || c.FullPath() == "/api/admin/events/:id/participants/copy" {
 				size = 320 << 10
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, size)

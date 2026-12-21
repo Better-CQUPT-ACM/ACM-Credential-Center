@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { adminSession, auditPath, claimCredentials, deleteAudit, loginError, renewsSession, request, RequestError, validStudentId } from '../src/api.ts'
 import { canMail, canManageEntry, listRequest, mailCounts, mailPath, mailPollDelay, mailProgressPath, mailRequest, mailState, mailStatuses, mailSubmission,
   processedPercent, queueRequest, retainMailSelection, saveInterval, validInterval, validMailDetail } from '../src/mail.ts'
-import { batchOperations, contestChanges, contestDraft, eligible, emptyFilters, filterOptions, filterRoster, importFields, parseCodes, participant, profile,
+import { batchOperations, contestChanges, contestDraft, contestPayload, copySelection, eligible, emptyFilters, filterOptions, filterRoster, importFields, parseCodes, participant, profile,
   profileChanges, profileColumns, requiredField, selectMatching, statuses, summary, templateCsv, unclaimedCsv, windowStatus } from '../src/roster.ts'
 
 const people = Object.keys(statuses).map((status, id) => ({ id, status, email: status + '@example.com', claimedAt: null, hasAccount: true, hasPassword: true }))
@@ -261,7 +261,7 @@ const queue = { id: 19, total: 10, queued: 6, sending: 1, processed: 2, cancelle
 test('300 人名单按全量计算选项、状态和全选范围，不包含筛选外人员', () => {
   const list = Array.from({ length: 300 }, (_, i) => participant({
     ...full, id: i + 1, studentId: '00' + i, email: i + '@example.com',
-    category: i % 3 ? '甲组' : '乙组', status: i % 4 ? 'issued' : 'claimed',
+    name: i % 3 ? '甲' : '乙', status: i % 4 ? 'issued' : 'claimed',
   }))
   const state = mailState({ enabled: true, queue, rows: list.map(row => ({
     id: row.id, tokenId: row.id + 300, status: 'unsent', eligible: row.status === 'issued',
@@ -270,7 +270,7 @@ test('300 人名单按全量计算选项、状态和全选范围，不包含筛�
   assert.equal(mailCounts(state, list).unsent, 225)
   assert.equal(mailCounts(state, list).none, 75)
   assert.equal(filterRoster(list, { ...emptyFilters(), status: 'claimed', mail: 'none' }, state).length, 75)
-  const matches = filterRoster(list, { ...emptyFilters(), category: '甲组', status: 'unclaimed', mail: 'unsent' }, state)
+  const matches = filterRoster(list, { ...emptyFilters(), name: '甲', status: 'unclaimed', mail: 'unsent' }, state)
   assert.equal(matches.length, 150)
   const ids = selectMatching(matches, true)
   assert.equal(ids.size, 150)
@@ -279,6 +279,39 @@ test('300 人名单按全量计算选项、状态和全选范围，不包含筛�
   assert.equal(selectMatching(matches, false).size, 0)
   const csv = unclaimedCsv(matches)
   assert.ok(csv.includes('"299@example.com"') && !csv.includes('"0@example.com"'))
+})
+
+test('通知页搜索及精确筛选只使用对应名单的可见字段，复制固定选手与条目编号', () => {
+  const list = [1, 2].map(id => participant({ ...full, id, email: id + '@example.org', studentId: '00' + id }))
+  assert.deepEqual(copySelection(list), { ids: [1, 2] })
+  for (const [kind, label, detail] of [['promotion', '下一场赛事', '校决赛'], ['award', '奖项', '金奖']]) {
+    const state = mailState({ kind, enabled: true, rows: list.map(({ id }) => ({
+      id, entryId: 10 + id, status: id === 1 ? 'delivered' : 'unsent', detail: id === 1 ? detail : detail + 'A', sentDetail: '旧内容',
+    })) })
+    const options = filterOptions(list, state)
+    assert.deepEqual(options.map(o => o.label), [label, '姓名', '学号', '邮箱'])
+    assert.deepEqual(options.find(o => o.key === 'email').values, ['1@example.org', '2@example.org'])
+    assert.deepEqual(filterRoster(list, { ...emptyFilters(), query: detail }, state), list)
+    for (const query of ['旧内容', full.college, full.category]) {
+      assert.deepEqual(filterRoster(list, { ...emptyFilters(), query }, state), [])
+    }
+    const exact = { ...emptyFilters(), detail, mail: 'delivered', email: '1@example.org' }
+    const selected = filterRoster(list, exact, state)
+    assert.deepEqual(selected, [list[0]])
+    assert.deepEqual(filterRoster(list, { ...exact, email: '2@example.org' }, state), [])
+    assert.deepEqual(copySelection(selected, state), { ids: [1], kind, entryIds: [11] })
+  }
+  const claim = mailState({ kind: 'claim', rows: [] })
+  assert.deepEqual(filterOptions(list, claim).map(o => o.key), ['name', 'studentId', 'email'])
+  assert.throws(() => copySelection(list, claim))
+})
+
+test('复制新建赛事与编辑赛事共用本地时间校验和转换', () => {
+  const draft = { name: '决赛', startsAt: '2027-01-01T12:00', endsAt: '2027-01-01T15:00', eventGroup: '' }
+  const saved = { ...draft, startsAt: new Date(draft.startsAt).toISOString(), endsAt: new Date(draft.endsAt).toISOString() }
+  assert.deepEqual(contestPayload(draft), saved)
+  assert.deepEqual(contestPayload({ ...draft, name: '复赛' }, saved), { name: '复赛' })
+  assert.equal(contestPayload({ ...draft, endsAt: draft.startsAt }), undefined)
 })
 
 test('赛事发送间隔按场次保存整数秒，使用原有会话与 CSRF，异常值不提交', async t => {

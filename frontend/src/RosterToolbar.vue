@@ -1,32 +1,41 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Award, Check, ChevronDown, ChevronLeft, ChevronRight, Download, Ellipsis, FileUp, KeyRound, ListFilter, Mail,
-  Search, Trash2, Trophy, UserPlus, X } from '@lucide/vue'
-import type { ListKind } from './mail'
-import { batchOperations, credentialState, credentialStates, emptyFilters, operations, profileColumns, rosterBatchLimit, statuses,
+import { Award, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, Ellipsis, FileUp, KeyRound, ListFilter, Mail,
+  Search, Trash2, Trophy, UserPlus, Users, X } from '@lucide/vue'
+import { mailFilters, mailStatuses, type ListKind, type MailState } from './mail'
+import { batchOperations, credentialState, credentialStates, detailLabel, emptyFilters, operations, rosterBatchLimit, statuses,
   type Filters, type Participant, type filterOptions } from './roster'
 
 const props = defineProps<{
   chosen: Participant[]; options: ReturnType<typeof filterOptions>; busy: boolean
-  total: number; matched: number; remaining: number
+  total: number; matched: number; remaining?: number; mail?: MailState; picker?: boolean
 }>()
 defineEmits<{
-  list: [kind: ListKind]
+  list: [kind: ListKind]; copy: []; importContest: []
   clear: []; enroll: [mode: 'single' | 'file']; credentials: []; unclaimed: []; operate: [mode: keyof typeof operations]
 }>()
 const filters = defineModel<Filters>({ required: true })
-const names = { credentials: '账号密码', status: '兑换码状态', ...profileColumns }
-type Field = keyof typeof names
-const labels: Partial<Record<Field, Record<string, string>>> = {
+type Field = Exclude<keyof Filters, 'query'>
+const selecting = computed(() => !props.picker && props.chosen.length > 0)
+const names = computed(() => {
+  const fields: Partial<Record<Field, string>> = {}
+  if (!props.mail) fields.credentials = '账号密码'
+  if (!detailLabel(props.mail)) fields.status = '兑换码状态'
+  if (props.mail?.showDelivery) fields.mail = '投递状态'
+  for (const { key, label } of props.options) fields[key] = label
+  return fields
+})
+const labels = computed<Partial<Record<Field, Record<string, string>>>>(() => ({
   credentials: credentialStates, status: { unclaimed: '未领取', ...statuses },
-}
-const active = computed(() => (Object.keys(names) as Field[]).filter(key => filters.value[key] !== ''))
+  mail: props.mail?.kind === 'claim' ? mailFilters : mailStatuses,
+}))
+const active = computed(() => (Object.keys(names.value) as Field[]).filter(key => filters.value[key] !== ''))
 const field = ref<Field>()
 const search = ref('')
 const choices = computed(() => {
   const key = field.value
   if (!key) return []
-  const states = labels[key]
+  const states = labels.value[key]
   if (states) return Object.keys(states)
   const option = props.options.find(item => item.key === key)!
   const needle = search.value.trim().toLowerCase()
@@ -35,14 +44,15 @@ const choices = computed(() => {
 })
 
 function label(key: Field, value: string | null) {
-  return value === null ? '未填（空值）' : labels[key]?.[value] ?? value
+  return value === null ? '未填（空值）' : labels.value[key]?.[value] ?? value
 }
 
-const allowed = computed(() => batchOperations(props.chosen))
+const allowed = computed(() => props.mail ? [] : batchOperations(props.chosen))
 const primary = computed(() => allowed.value.filter(mode => mode === 'generate' || mode === 'issue' || mode === 'export'))
 const secondary = computed(() => allowed.value.filter(mode => mode === 'reissue' || mode === 'revoke'))
 const hint = computed(() => {
   if (props.chosen.length > rosterBatchLimit) return '批量操作每次最多 ' + rosterBatchLimit + ' 人'
+  if (props.mail) return ''
   if (allowed.value.includes('generate') && !allowed.value.includes('issue')) {
     const ids = props.chosen.filter(row => !row.studentId).length
     const credentials = props.chosen.filter(row => credentialState(row) !== 'complete').length
@@ -52,7 +62,7 @@ const hint = computed(() => {
   return ''
 })
 
-const menu = ref<'filter' | 'actions' | 'list'>()
+const menu = ref<'filter' | 'actions' | 'list' | 'import'>()
 const panel = ref<HTMLDivElement>()
 function close(focus = true) {
   if (focus) (panel.value?.previousElementSibling as HTMLButtonElement)?.focus()
@@ -87,15 +97,19 @@ function step(event: KeyboardEvent) {
 
 <template>
   <div class="roster-toolbar" @keydown.esc="close()">
-    <div class="row bar" :class="{ selecting: chosen.length }">
-      <template v-if="chosen.length">
+    <div class="row bar" :class="{ selecting }">
+      <template v-if="selecting">
         <button class="ghost selection" aria-label="清空选择" @click="$emit('clear')">
           <X /><b aria-live="polite">已选 {{ chosen.length }} 人</b>
         </button>
         <span v-if="hint" class="hint muted">{{ hint }}</span>
         <button v-for="mode in primary" :key="mode" :class="{ primary: mode === 'issue' || primary.length === 1 }"
           :disabled="busy" @click="$emit('operate', mode)">{{ operations[mode] }}</button>
-        <div class="dropdown add-list">
+        <button v-if="mail?.kind !== 'claim'" :disabled="busy || chosen.length > rosterBatchLimit" @click="$emit('copy')">
+          <Copy />复制到其他比赛
+        </button>
+        <slot v-if="mail" name="selected" />
+        <div v-else class="dropdown add-list">
           <button :aria-expanded="menu === 'list'" :disabled="busy || chosen.length > rosterBatchLimit"
             @click="menu === 'list' ? close() : menu = 'list'">加入名单<ChevronDown /></button>
           <div v-if="menu === 'list'" ref="panel" class="popup card" @keydown.up.down.prevent="step">
@@ -107,10 +121,11 @@ function step(event: KeyboardEvent) {
       <template v-else>
         <div class="search">
           <Search />
-          <input v-model="filters.query" type="search" aria-label="搜索选手信息" placeholder="搜索姓名、学号、邮箱等" autocomplete="off" />
+          <input v-model="filters.query" type="search" aria-label="搜索选手信息" :disabled="busy"
+            placeholder="搜索名单" :title="'可搜索' + options.map(o => o.label).join('、')" autocomplete="off" />
         </div>
         <div class="dropdown filter">
-          <button :aria-expanded="menu === 'filter'" @click="menu === 'filter' ? close() : menu = 'filter'">
+          <button :disabled="busy" :aria-expanded="menu === 'filter'" @click="menu === 'filter' ? close() : menu = 'filter'">
             <ListFilter />筛选<span v-if="active.length" class="badge">{{ active.length }}</span>
           </button>
           <div v-if="menu === 'filter'" ref="panel" class="popup card" @keydown.up.down.prevent="step">
@@ -132,7 +147,9 @@ function step(event: KeyboardEvent) {
           </div>
         </div>
       </template>
-      <div class="dropdown actions">
+      <span v-if="picker" class="muted results" role="status">{{ matched === total ? '共 ' + total : '匹配 ' + matched + ' / ' + total }} 人</span>
+      <slot v-else-if="mail && !selecting" />
+      <div v-if="!mail && !picker" class="dropdown actions">
         <button :aria-expanded="menu === 'actions'" :disabled="busy || !total" @click="menu === 'actions' ? close() : menu = 'actions'">
           <template v-if="chosen.length"><Ellipsis />更多</template>
           <template v-else><Download />导出<ChevronDown /></template>
@@ -150,17 +167,24 @@ function step(event: KeyboardEvent) {
           </template>
         </div>
       </div>
-      <template v-if="!chosen.length">
+      <template v-if="!mail && !picker && !selecting">
         <button :disabled="busy" @click="$emit('enroll', 'single')"><UserPlus />添加选手</button>
-        <button class="primary" :disabled="busy" @click="$emit('enroll', 'file')"><FileUp />批量导入</button>
+        <div class="dropdown">
+          <button class="primary" :disabled="busy" :aria-expanded="menu === 'import'"
+            @click="menu === 'import' ? close() : menu = 'import'"><FileUp />批量导入<ChevronDown /></button>
+          <div v-if="menu === 'import'" ref="panel" class="popup card" @keydown.up.down.prevent="step">
+            <button @click="close(); $emit('enroll', 'file')"><FileUp />从文件导入<small>CSV / XLSX</small></button>
+            <button @click="close(); $emit('importContest')"><Users />从其他比赛导入</button>
+          </div>
+        </div>
       </template>
     </div>
-    <div v-if="!chosen.length && (active.length || filters.query.trim())" class="row applied">
-      <button v-for="key in active" :key="key" :aria-label="'取消' + names[key] + '筛选'" @click="pick(key, '')">
+    <div v-if="!selecting && (active.length || filters.query.trim())" class="row applied">
+      <button v-for="key in active" :key="key" :disabled="busy" :aria-label="'取消' + names[key] + '筛选'" @click="pick(key, '')">
         {{ names[key] }}<span :title="label(key, filters[key])">{{ label(key, filters[key]) }}</span><X />
       </button>
-      <button class="ghost" @click="filters = emptyFilters()">清除筛选</button>
-      <span class="muted" role="status">匹配 {{ matched }} 人</span>
+      <button class="ghost" :disabled="busy" @click="filters = emptyFilters()">清除筛选</button>
+      <span v-if="!picker" class="muted" role="status">匹配 {{ matched }} 人</span>
     </div>
   </div>
 </template>
@@ -169,7 +193,7 @@ function step(event: KeyboardEvent) {
 .roster-toolbar { font-size: 14px }
 .bar { padding: 14px 16px }
 .bar .search { max-width: 350px }
-.bar:not(.selecting) .actions { margin-left: auto }
+.bar:not(.selecting) .actions, .results { margin-left: auto }
 .selecting { background: var(--muted); border-radius: 14px 14px 0 0 }
 .selection { padding-inline: 5px; margin: 0 auto 0 0 }
 .hint { font-size: 13px; margin-right: 8px }

@@ -43,7 +43,7 @@ func (t *Tx) selectedEntries(eid int64, kind string, r model.MailRequest) (map[i
 		entries[row.PersonID] = row
 	}
 	for i, id := range r.IDs {
-		if entries[id].ID != r.EntryIDs[i] {
+		if entry, ok := entries[id]; !ok || entry.ID != r.EntryIDs[i] {
 			return nil, mailChanged
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -98,6 +99,43 @@ func (t *Tx) UpdateEvent(eid int64, v model.EventDetails) error {
 
 func (p participant) profile() model.Profile {
 	return model.Profile{Name: p.Name, StudentID: p.StudentID, Email: p.Email, Category: p.Category, College: p.College, ExamRoom: p.ExamRoom}
+}
+
+func (t *Tx) ProfilesForCopy(source, dest int64, kind string, ids, entries []int64) ([]model.Profile, error) {
+	// 双向复制按相同顺序锁定两场赛事。来源允许已截止。
+	for _, id := range []int64{min(source, dest), max(source, dest)} {
+		if id == dest {
+			if err := t.OpenEvent(id); err != nil {
+				return nil, err
+			}
+		} else if _, err := t.lockEvent(id); err != nil {
+			return nil, err
+		}
+	}
+	if kind != "" {
+		if _, err := t.selectedEntries(source, kind, model.MailRequest{IDs: ids, EntryIDs: entries}); err != nil {
+			return nil, err
+		}
+	}
+	var profiles []model.Profile
+	from := eventParticipants(t.tx, source).Where(clause.Eq{Column: "id", Value: ids}).Session(&gorm.Session{})
+	if err := from.Order("id").Find(&profiles).Error; err != nil {
+		return nil, err
+	}
+	if len(profiles) != len(ids) {
+		return nil, model.Invalid("选手编号重复或不属于本场赛事，请刷新名单")
+	}
+	// 一次查出已报名的学号，保留目标赛事的原资料和领取状态。
+	var existing []string
+	if err := eventParticipants(t.tx, dest).Where(inQuery("student_id", from.Select("student_id"))).
+		Not(map[string]any{"student_id": ""}).Pluck("student_id", &existing).Error; err != nil {
+		return nil, err
+	}
+	taken := make(map[string]bool, len(existing))
+	for _, id := range existing {
+		taken[id] = true
+	}
+	return slices.DeleteFunc(profiles, func(p model.Profile) bool { return taken[p.StudentID] }), nil
 }
 
 func (s *Store) Participants(eid int64) ([]model.Participant, error) {

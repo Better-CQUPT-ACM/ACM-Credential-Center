@@ -141,6 +141,20 @@ func (h *Controller) AddParticipant(c *gin.Context) {
 	reply(c, nil, h.App.Add(middleware.Session(c), id, form.Profile, form.LoginPair))
 }
 
+func (h *Controller) CopyParticipants(c *gin.Context) {
+	id := eventID(c)
+	if id == 0 {
+		return
+	}
+	var req service.CopyRequest
+	if !decode(c, &req) {
+		middleware.Fail(c, model.Invalid("请指定选手和目标赛事"))
+		return
+	}
+	result, err := h.App.CopyParticipants(middleware.Session(c), id, req)
+	reply(c, result, err)
+}
+
 func (h *Controller) GenerateCredentials(c *gin.Context) {
 	id := eventID(c)
 	if id == 0 {

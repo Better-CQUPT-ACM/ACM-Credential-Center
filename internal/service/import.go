@@ -48,10 +48,15 @@ func (s *Service) Import(session model.Session, eid int64, file source, name str
 	}
 	return s.writeRows(session, eid, headers, rows[1:], preview)
 }
+
+var participantHeaders = []string{"姓名", "学号", "邮箱", "账户", "密码", "类别", "学院", "考场号"}
+
+func participantRow(profile model.Profile, pair model.LoginPair) []string {
+	return []string{profile.Name, profile.StudentID, profile.Email, pair.Username, pair.Password, profile.Category, profile.College, profile.ExamRoom}
+}
+
 func (s *Service) Add(session model.Session, eid int64, profile model.Profile, pair model.LoginPair) error {
-	headers := []string{"姓名", "学号", "邮箱", "账户", "密码", "类别", "学院", "考场号"}
-	row := []string{profile.Name, profile.StudentID, profile.Email, pair.Username, pair.Password, profile.Category, profile.College, profile.ExamRoom}
-	_, err := s.writeRows(session, eid, headers, [][]string{row}, false)
+	_, err := s.writeRows(session, eid, participantHeaders, [][]string{participantRow(profile, pair)}, false)
 	if invalid, ok := err.(model.Invalid); ok {
 		return model.Invalid(strings.TrimPrefix(string(invalid), "第 2 行"))
 	}

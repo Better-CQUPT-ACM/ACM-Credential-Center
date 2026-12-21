@@ -10,7 +10,7 @@ import RosterTable from './RosterTable.vue'
 
 const props = defineProps<{ mode: 'file' | 'single'; person?: Participant; contest: Contest; api: AdminApi }>()
 const emit = defineEmits<{ close: []; complete: [message: string] }>()
-const title = props.person ? '编辑选手' : props.mode === 'single' ? '添加选手' : '批量导入选手'
+const title = props.person ? '编辑选手' : props.mode === 'single' ? '添加选手' : '从文件导入'
 const fields: Partial<typeof importFields> = props.person ? profileColumns : importFields
 const draft = reactive(profile(props.person ?? {}))
 const changes = computed(() => props.person ? profileChanges(draft, props.person) : undefined)
@@ -85,7 +85,11 @@ async function submit(event: Event) {
   <Modal :busy="busy" :title="title"
     :class="preview ? 'import-dialog' : 'enroll-dialog'" @close="$emit('close')">
     <form class="stack" autocomplete="off" @submit.prevent="submit">
-      <p class="muted">{{ contest.name }}</p>
+      <div v-if="mode === 'file'" class="row spread">
+        <b>导入到「{{ contest.name }}」</b>
+        <span v-if="preview" class="badge" role="status">共 {{ preview.count }} 人</span>
+      </div>
+      <p v-else class="muted">{{ contest.name }}</p>
       <div v-if="mode === 'single'" class="student-fields">
         <label v-for="(label, key) in fields" :key="key" class="field">
           <span>{{ label }}<small v-if="!requiredField(key, person)" class="muted">（选填）</small></span>
@@ -114,7 +118,7 @@ async function submit(event: Event) {
           <p class="muted">姓名、学号、邮箱必填，其他列可省略。</p>
         </div>
         <template v-else>
-          <p role="status">共 {{ preview.count }} 位选手<span v-if="preview.rows.length">，预览前 {{ preview.rows.length }} 行</span>。</p>
+          <p v-if="preview.rows.length" class="muted">预览前 {{ preview.rows.length }} 行</p>
           <p v-if="spaceNotice" role="status" class="muted">{{ spaceNotice }}</p>
           <RosterTable v-if="preview.rows.length" :rows="preview.rows" />
         </template>
@@ -124,7 +128,7 @@ async function submit(event: Event) {
       <p v-if="changes?.studentId && person?.status === 'issued'">选手需使用新学号和原兑换码领取。</p>
       <p v-if="changes?.email">排队中的邮件将使用新邮箱，保存不会自动补发。若原码已误发，请换码后再发送。</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <div class="row end">
+      <div class="row end dialog-actions">
         <button type="button" :disabled="busy" @click="$emit('close')">取消</button>
         <button class="primary" :disabled="busy || unchanged || (mode === 'file' && !file)">
           {{ busy ? '处理中…' : person ? '保存修改' : mode === 'single' ? '确认添加' : preview ? '确认导入' : '校验并预览' }}
