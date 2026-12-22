@@ -114,7 +114,7 @@ function step(event: KeyboardEvent) {
             @click="menu === 'list' ? close() : menu = 'list'">加入名单<ChevronDown /></button>
           <div v-if="menu === 'list'" ref="panel" class="popup card" @keydown.up.down.prevent="step">
             <button @click="close(); $emit('list', 'promotion')"><Trophy />晋级名单<small>统一填写下一场赛事</small></button>
-            <button @click="close(); $emit('list', 'award')"><Award />获奖名单<small>逐人填写奖项</small></button>
+            <button @click="close(); $emit('list', 'award')"><Award />获奖名单<small>统一或逐人填写奖项</small></button>
           </div>
         </div>
       </template>

@@ -187,9 +187,69 @@ export function listRequest(kind: ListKind, people: Participant[], action: ListA
   if (people.every(row => canManageEntry(state, row))) return planFor(kind, people, action, state)
 }
 
+export const invalidMailDetail = '请填写 1 至 128 个字符，不含控制或隐藏字符。'
+
 export function validMailDetail(value: string) {
   const trimmed = value.trim()
   return trimmed.length > 0 && [...trimmed].length <= 128 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)
+}
+
+type AwardRecipient = MailPlan['recipients'][number]
+
+export function awardSummary(people: AwardRecipient[]) {
+  const counts = new Map<string, number>()
+  let missing = 0, invalid = 0, first = -1
+  people.forEach(({ detail }, index) => {
+    const name = detail.trim()
+    if (validMailDetail(detail)) counts.set(name, (counts.get(name) ?? 0) + 1)
+    else {
+      if (first < 0) first = index
+      if (name) invalid++
+      else missing++
+    }
+  })
+  return { counts, missing, invalid, first }
+}
+
+// 只生成待核对的修改。表格中的学号必须精确匹配本批选手，不能按行号配对。
+export function awardBatch(people: AwardRecipient[], text: string, byStudent: boolean) {
+  const changes: [AwardRecipient, string][] = []
+  const errors: string[] = []
+  if (byStudent) {
+    const byID = new Map(people.map(person => [person.studentId, person]))
+    const lines = new Map<string, number>()
+    text.split(/\r\n?|\n/).forEach((line, index) => {
+      if (!line.trim() && !line.includes('\t')) return
+      const cells = line.split('\t')
+      const id = cells[0].trim(), award = cells[1] ?? ''
+      if (!index && cells.length === 2 && id === '学号' && award.trim() === '奖项') return
+      const row = '第 ' + (index + 1) + ' 行'
+      const person = byID.get(id)
+      if (cells.length > 2) errors.push(row + ' 请只粘贴学号和奖项两列')
+      else if (!id) errors.push(row + ' 漏填学号')
+      else if (lines.has(id)) errors.push(row + ' 学号与第 ' + lines.get(id) + ' 行重复')
+      else if (!person) errors.push(row + ' 学号未匹配到本批选手')
+      else if (!award.trim()) errors.push(row + ' 漏填奖项')
+      else if (!validMailDetail(award)) errors.push(row + ' 奖项格式无效')
+      else changes.push([person, award.trim()])
+      if (id && !lines.has(id)) lines.set(id, index + 1)
+    })
+    if (!errors.length && !changes.length) errors.push('请粘贴学号和奖项两列数据。')
+  } else if (validMailDetail(text)) {
+    const award = text.trim()
+    for (const person of people) changes.push([person, award])
+  } else errors.push(invalidMailDetail)
+  if (errors.length) changes.length = 0
+  const overwritten = changes.filter(([person, award]) => {
+    const old = person.detail.trim()
+    return old && old !== award
+  }).length
+  return {
+    count: changes.length, errors, overwritten,
+    apply() {
+      for (const [person, award] of changes) person.detail = award
+    },
+  }
 }
 
 export function mailSubmission(plan: MailPlan) {

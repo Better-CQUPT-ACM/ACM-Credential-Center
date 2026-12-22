@@ -284,7 +284,7 @@ function exportUnclaimed() {
   <section v-if="mail && list && !members.length && !busy && !error" class="card empty">
     <ListPlus />
     <h2>{{ listNames[list] }}为空</h2>
-    <p>在选手名单中勾选选手，点击「加入名单」，{{ list === 'promotion' ? '统一填写下一场赛事名称' : '逐人填写奖项' }}。</p>
+    <p>在选手名单中勾选选手，点击「加入名单」，{{ list === 'promotion' ? '统一填写下一场赛事名称' : '统一或逐人填写奖项' }}。</p>
     <button class="primary" @click="changeTab('roster')">去选择选手</button>
   </section>
   <section v-else-if="tab === 'roster' || (list ? mail && members.length : mail?.enabled)" class="card roster-card">
