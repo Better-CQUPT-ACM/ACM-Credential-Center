@@ -11,7 +11,7 @@ type session struct {
 	Digest  []byte `gorm:"primaryKey"`
 	CSRF    string `gorm:"not null"`
 	Created int64  `gorm:"not null"`
-	Seen    int64  `gorm:"not null"`
+	Seen    int64  `gorm:"not null"` // Older databases require this column. Expiry uses Created only.
 }
 
 type event struct {

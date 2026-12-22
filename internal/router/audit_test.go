@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAllAdminRoutesRequireSession(t *testing.T) {
@@ -110,9 +111,11 @@ func TestDeleteAudits(t *testing.T) {
 	}
 	var session struct{ Created, Seen int64 }
 	expectRows(t, f.sessionRow().Take(&session), 1)
-	f.setSessionTimes(t, session.Created-900001, session.Seen)
-	status(t, remove("1"), 401)
-	f.setSessionTimes(t, session.Seen, session.Seen)
+	expiring := &paused{Reader: strings.NewReader(`{"ids":[1]}`), onRead: func() {
+		f.setSessionTimes(t, session.Created-(7*24*time.Hour).Milliseconds(), session.Seen)
+	}}
+	status(t, f.admin(path, expiring, ""), 401)
+	f.setSessionTimes(t, session.Created, session.Seen)
 	body := &paused{Reader: strings.NewReader(`{"ids":[1]}`), onRead: func() { status(t, f.admin("logout", nil, ""), 204) }}
 	status(t, f.admin(path, body, ""), 401)
 	if rowCount(t, f.db.Table("audit_logs").Where(map[string]any{"id": 1})) != 1 {

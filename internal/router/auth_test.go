@@ -109,7 +109,7 @@ func adminSession(t *testing.T, a *testApp, h http.Handler) *fixture {
 	w := loginAt(h, validLogin, 1)
 	status(t, w, 204)
 	cookies := w.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Name != "session" || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].MaxAge != 3600 || cookies[0].Value == "" {
+	if len(cookies) != 1 || cookies[0].Name != "session" || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].MaxAge != 7*24*60*60 || cookies[0].Value == "" {
 		t.Fatal("missing protected session")
 	}
 	r := req("GET", "admin/session", nil)
@@ -140,12 +140,40 @@ func TestPasswordLogin(t *testing.T) {
 	other := *first
 	other.csrf = second.csrf
 	status(t, other.admin("logout", nil, ""), 403)
-	status(t, first.admin("logout", nil, ""), 204)
+	logout := first.admin("logout", nil, "")
+	status(t, logout, 204)
+	cookies := logout.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "session" || cookies[0].Path != "/" || cookies[0].Value != "" || cookies[0].MaxAge >= 0 {
+		t.Fatal("logout did not clear the current cookie")
+	}
 	status(t, first.admin("logout", nil, ""), 401)
 	audit := second.get(t, "audit")
 	if !strings.Contains(audit, "管理员登录") || !strings.Contains(audit, "退出登录") || strings.Contains(audit, testPassword) || strings.Contains(audit, second.session) {
 		t.Fatal("missing or sensitive audit")
 	}
+}
+
+func TestFiveIndependentSessions(t *testing.T) {
+	a := newTestApp(t)
+	h := a.routes()
+	var users [5]*fixture
+	for i := range users {
+		users[i] = adminSession(t, a, h)
+	}
+	status(t, loginAt(h, wrongLogin, 1), 401)
+	for _, f := range users {
+		f.get(t, "session")
+	}
+	newest := adminSession(t, a, h)
+	if rowCount(t, a.db.Table("sessions")) != 5 {
+		t.Fatal("sixth login did not keep exactly five sessions")
+	}
+	status(t, users[0].admin("logout", nil, ""), 401)
+	status(t, users[1].admin("logout", nil, ""), 204)
+	for _, f := range users[2:] {
+		f.get(t, "session")
+	}
+	newest.get(t, "session")
 }
 
 func TestSessionExpiryAndPasswordChange(t *testing.T) {
@@ -161,13 +189,18 @@ func TestSessionExpiryAndPasswordChange(t *testing.T) {
 		r.AddCookie(&http.Cookie{Name: "session", Value: f.session})
 		return perform(h, r)
 	}
-	age(900001, 0)
-	status(t, read(h), 200)
+	const day = int64(24 * time.Hour / time.Millisecond)
+	age(6*day, 6*day)
+	status(t, f.admin("events", strings.NewReader(`{"name":"练习赛","startsAt":"2026-01-01T00:00:00Z","endsAt":"2027-01-01T00:00:00Z"}`), ""), 200)
+	w := read(h)
+	status(t, w, 200)
+	var data struct{ RemainingMs int64 }
+	if json.Unmarshal(w.Body.Bytes(), &data) != nil || data.RemainingMs <= 0 || data.RemainingMs > day || len(w.Result().Cookies()) != 0 {
+		t.Fatal("session check failed to preserve the original seven-day expiry")
+	}
+	age(7*day, 0)
+	status(t, read(h), 401)
 	status(t, f.admin("events", strings.NewReader(`{}`), ""), 401)
-	age(3600001, 0)
-	status(t, read(h), 401)
-	age(900001, 900001)
-	status(t, read(h), 401)
 	age(0, 0)
 	a.operator = secure.ParseOperator("test", secure.EncodePassword([]byte("fresh test password")))
 	status(t, read(a.routes()), 401)
@@ -187,22 +220,18 @@ func TestProgressDoesNotExtendSession(t *testing.T) {
 		r.AddCookie(&http.Cookie{Name: "session", Value: f.session})
 		return perform(f.h, r)
 	}
-	last := time.Now().Add(-14 * time.Minute).UnixMilli()
+	last := time.Now().Add(-6 * 24 * time.Hour).UnixMilli()
 	f.setSessionTimes(t, last, last)
 	status(t, poll(""), 200)
 	status(t, poll("?cursor="), 200)
 	status(t, poll(query), 204)
-	var session struct{ Seen int64 }
-	expectRows(t, f.sessionRow().Take(&session), 1)
-	if session.Seen != last {
-		t.Fatal("background polling extended the idle timeout")
-	}
 	f.get(t, "events/1/mail")
+	var session struct{ Created int64 }
 	expectRows(t, f.sessionRow().Take(&session), 1)
-	if session.Seen <= last {
-		t.Fatal("manual refresh did not touch the session")
+	if session.Created != last {
+		t.Fatal("polling or manual refresh extended the session")
 	}
-	f.setSessionTimes(t, last-120000, last-120000)
+	f.setSessionTimes(t, last-(24*time.Hour).Milliseconds(), last)
 	status(t, poll(""), 401)
 	status(t, poll(query), 401)
 }

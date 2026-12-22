@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"io"
 	"net/http"
+	"time"
 )
 
 type Controller struct {
@@ -44,13 +45,18 @@ func (h *Controller) Login(c *gin.Context) {
 	}
 	session, err := h.App.Login(form.Username, form.Password)
 	if err == nil {
-		h.cookie(c, session, 3600)
+		h.cookie(c, session, int(model.SessionLifetime/time.Second))
 	}
 	reply(c, nil, err)
 }
-func (h *Controller) Session(c *gin.Context) { c.JSON(200, gin.H{"csrf": middleware.Session(c).CSRF}) }
+func (h *Controller) Session(c *gin.Context) {
+	session := middleware.Session(c)
+	c.JSON(200, gin.H{"csrf": session.CSRF, "remainingMs": time.Until(session.ExpiresAt).Milliseconds()})
+}
 func (h *Controller) Logout(c *gin.Context) {
 	err := h.App.Logout(middleware.Session(c))
-	h.cookie(c, "", -1)
+	if err == nil {
+		h.cookie(c, "", -1)
+	}
 	reply(c, nil, err)
 }

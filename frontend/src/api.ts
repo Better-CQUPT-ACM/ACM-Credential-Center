@@ -60,10 +60,6 @@ export async function claimCredentials(studentId: string, code: string): Promise
 export type DownloadFormat = 'csv' | 'xlsx'
 export type AdminApi = <T>(path: string, body?: object, format?: DownloadFormat, signal?: AbortSignal) => Promise<T>
 
-export function renewsSession(path: string) {
-  return !path.split('?', 1)[0].endsWith('/mail/progress')
-}
-
 export function auditPath(startDate: string, endDate: string) {
   if (!startDate && !endDate) return '/audit'
   const params = new URLSearchParams()
@@ -83,11 +79,13 @@ export async function deleteAudit(api: AdminApi, ids: number[]) {
   await api('/audit/delete', { ids })
 }
 
-export async function adminSession(credentials?: Credentials): Promise<string> {
+export async function adminSession(credentials?: Credentials) {
   if (credentials) await request<void>('/admin/login', credentials)
-  const session = await request<{ csrf: string }>('/admin/session')
-  if (!session?.csrf) throw new RequestError(401, '登录状态无效，请重新登录。')
-  return session.csrf
+  const session = await request<{ csrf: string; remainingMs: number }>('/admin/session')
+  if (!session?.csrf || !Number.isSafeInteger(session.remainingMs) || session.remainingMs <= 0) {
+    throw new RequestError(401, '登录状态无效，请重新登录。')
+  }
+  return session
 }
 
 export function loginError(error: unknown) {

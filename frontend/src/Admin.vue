@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { LockKeyhole, LogOut } from '@lucide/vue'
-import { adminSession, loginError, renewsSession, request, RequestError, type DownloadFormat } from './api'
+import { adminSession, loginError, request, RequestError, type DownloadFormat } from './api'
 import ThemeMenu from './ThemeMenu.vue'
 import Events from './Events.vue'
 import MailTemplates from './MailTemplates.vue'
@@ -15,18 +15,13 @@ const error = ref('')
 const csrf = ref('')
 const tabs = { events: '赛事与选手', templates: '模板管理', audit: '审计日志' }
 const tab = ref<keyof typeof tabs>('events')
-let idleTimer: number
+let expiryTimer: number
 
 function lock(message = '会话已过期，请重新登录。') {
   csrf.value = ''
   error.value = message
   tab.value = 'events'
-  clearTimeout(idleTimer)
-}
-
-function refreshTimeout() {
-  clearTimeout(idleTimer)
-  idleTimer = window.setTimeout(lock, 15 * 60_000)
+  clearTimeout(expiryTimer)
 }
 
 async function admin<T>(path: string, body?: object, format?: DownloadFormat, signal?: AbortSignal) {
@@ -34,7 +29,6 @@ async function admin<T>(path: string, body?: object, format?: DownloadFormat, si
   try {
     const data = await request<T>('/admin' + path, body, current, format, signal)
     if (current !== csrf.value) throw new RequestError(401, '会话已切换，请重试。')
-    if (renewsSession(path)) refreshTimeout()
     return data
   } catch (e) {
     if (e instanceof RequestError && e.status === 401 && current === csrf.value) lock()
@@ -42,7 +36,7 @@ async function admin<T>(path: string, body?: object, format?: DownloadFormat, si
   }
 }
 
-onUnmounted(() => clearTimeout(idleTimer))
+onUnmounted(() => clearTimeout(expiryTimer))
 
 async function session() {
   if (busy.value) return
@@ -51,9 +45,10 @@ async function session() {
   try {
     const credentials = checking.value ? undefined : { username: username.value, password: password.value }
     password.value = ''
-    csrf.value = await adminSession(credentials)
+    const current = await adminSession(credentials)
+    csrf.value = current.csrf
     username.value = ''
-    refreshTimeout()
+    expiryTimer = window.setTimeout(lock, current.remainingMs)
   } catch (e) {
     if (!(checking.value && e instanceof RequestError && e.status === 401)) error.value = loginError(e)
   } finally {

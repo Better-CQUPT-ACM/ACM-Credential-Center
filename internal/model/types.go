@@ -58,9 +58,13 @@ type Audit struct {
 	Result  string `json:"result"`
 	Created string `json:"createdAt"`
 }
+
+const SessionLifetime = 7 * 24 * time.Hour
+
 type Session struct {
-	Key  []byte
-	CSRF string
+	Key       []byte
+	CSRF      string
+	ExpiresAt time.Time
 }
 type Profile struct {
 	Name      string `json:"name"`

@@ -9,18 +9,16 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const (
-	sessionLifetime = 3600000
-	sessionIdle     = 900000
-)
+const maxSessions = 5
 
 func (s *Store) Login(key []byte) error {
 	return s.Transaction(func(t *Tx) error {
 		at := now()
-		if err := t.tx.Where(clause.Or(clause.Lte{Column: "created", Value: at - sessionLifetime}, clause.Lte{Column: "seen", Value: at - sessionIdle})).Delete(&session{}).Error; err != nil {
+		if err := t.tx.Where(clause.Lte{Column: "created", Value: at - model.SessionLifetime.Milliseconds()}).Delete(&session{}).Error; err != nil {
 			return err
 		}
-		old := t.tx.Model(&session{}).Select("digest").Order(descending("seen")).Order("digest").Offset(39)
+		// Login is serialized by the service. Reserve one slot for this browser.
+		old := t.tx.Model(&session{}).Select("digest").Order(descending("created")).Order("digest").Offset(maxSessions - 1)
 		if err := t.tx.Where(inQuery("digest", old)).Delete(&session{}).Error; err != nil {
 			return err
 		}
@@ -40,7 +38,7 @@ func (s *Store) Logout(key []byte) error {
 	})
 }
 
-func validSession(db *gorm.DB, key []byte, lifetime int64) (session, error) {
+func validSession(db *gorm.DB, key []byte) (session, error) {
 	var row session
 	err := db.Where(clause.Eq{Column: "digest", Value: key}).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -49,32 +47,21 @@ func validSession(db *gorm.DB, key []byte, lifetime int64) (session, error) {
 	if err != nil {
 		return session{}, err
 	}
-	at := now()
-	if row.Created <= at-lifetime || row.Seen <= at-sessionIdle {
+	if row.Created <= now()-model.SessionLifetime.Milliseconds() {
 		return session{}, model.Unauthorized
 	}
 	return row, nil
 }
 
 func (s *Store) Session(key []byte) (string, int64, error) {
-	row, err := validSession(s.db, key, sessionLifetime)
+	row, err := validSession(s.db, key)
 	return row.CSRF, row.Created, err
-}
-
-func (s *Store) Touch(key []byte) error {
-	return s.Transaction(func(t *Tx) error {
-		row, err := validSession(t.tx.Clauses(forUpdate), key, sessionLifetime)
-		if err != nil {
-			return err
-		}
-		return t.tx.Model(&row).Update("seen", max(row.Seen, now())).Error
-	})
 }
 
 func (s *Store) AdminWrite(key []byte, fn func(*Tx) error) error {
 	return s.Transaction(func(t *Tx) error {
 		// Keep the lock through commit so logout cannot pass the authorization check.
-		if _, err := validSession(t.tx.Clauses(forUpdate), key, sessionIdle); err != nil {
+		if _, err := validSession(t.tx.Clauses(forUpdate), key); err != nil {
 			return err
 		}
 		return fn(t)

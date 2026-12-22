@@ -154,12 +154,7 @@ func CookieName(cfg *config.Config, name string) string {
 func Protect(cfg *config.Config, s *service.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		cookie, _ := c.Cookie(CookieName(cfg, "session"))
-		write := c.Request.Method == "POST"
-		session, err := s.Authorize(cookie, c.GetHeader("X-CSRF-Token"), service.SessionPolicy{
-			Write:        write,
-			RequireFresh: write && c.FullPath() != "/api/admin/logout",
-			Background:   c.FullPath() == "/api/admin/events/:id/mail/progress",
-		})
+		session, err := s.Authorize(cookie, c.GetHeader("X-CSRF-Token"), c.Request.Method == http.MethodPost)
 		if err != nil {
 			Fail(c, err)
 			return

@@ -73,11 +73,7 @@ func (s *Service) Login(user, password string) (string, error) {
 	return session, nil
 }
 
-type SessionPolicy struct {
-	Write, RequireFresh, Background bool
-}
-
-func (s *Service) Authorize(cookie, csrf string, policy SessionPolicy) (model.Session, error) {
+func (s *Service) Authorize(cookie, csrf string, write bool) (model.Session, error) {
 	if s.operator == nil || cookie == "" {
 		return model.Session{}, model.Unauthorized
 	}
@@ -86,18 +82,10 @@ func (s *Service) Authorize(cookie, csrf string, policy SessionPolicy) (model.Se
 	if err != nil {
 		return model.Session{}, err
 	}
-	if policy.Write && subtle.ConstantTimeCompare([]byte(expected), []byte(csrf)) != 1 {
+	if write && subtle.ConstantTimeCompare([]byte(expected), []byte(csrf)) != 1 {
 		return model.Session{}, model.Forbidden
 	}
-	if policy.RequireFresh && time.Now().UnixMilli()-created >= 900000 {
-		return model.Session{}, model.Unauthorized
-	}
-	if !policy.Background {
-		if err = s.store.Touch(key); err != nil {
-			return model.Session{}, err
-		}
-	}
-	return model.Session{Key: key, CSRF: expected}, nil
+	return model.Session{Key: key, CSRF: expected, ExpiresAt: time.UnixMilli(created).Add(model.SessionLifetime)}, nil
 }
 func (s *Service) Logout(session model.Session) error { return s.store.Logout(session.Key) }
 func (s *Service) ReportLimit(kind string)            { s.store.Failure("限制访问", kind) }

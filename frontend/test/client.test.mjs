@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { adminSession, auditPath, claimCredentials, deleteAudit, loginError, renewsSession, request, RequestError, validStudentId } from '../src/api.ts'
+import { adminSession, auditPath, claimCredentials, deleteAudit, loginError, request, RequestError, validStudentId } from '../src/api.ts'
 import { canMail, canManageEntry, listRequest, mailCounts, mailPath, mailPollDelay, mailProgressPath, mailRequest, mailState, mailStatuses, mailSubmission,
   processedPercent, queueRequest, retainMailSelection, saveInterval, validInterval, validMailDetail } from '../src/mail.ts'
 import { batchOperations, contestChanges, contestDraft, contestPayload, copySelection, eligible, emptyFilters, filterOptions, filterRoster, importFields, parseCodes, participant, profile,
@@ -21,9 +21,9 @@ test('管理员登录原样提交账号密码，成功后再取会话和 CSRF', 
     assert.equal(url, '/api/admin/session')
     assert.equal(init.method, 'GET')
     assert.equal(init.body, undefined)
-    return Response.json({ csrf: 'example' })
+    return Response.json({ csrf: 'example', remainingMs: 604799999 })
   })
-  assert.equal(await adminSession(credentials), 'example')
+  assert.deepEqual(await adminSession(credentials), { csrf: 'example', remainingMs: 604799999 })
   assert.deepEqual(fetch.mock.calls.map(call => call.arguments[0]), ['/api/admin/login', '/api/admin/session'])
 })
 
@@ -34,13 +34,17 @@ test('密码验证失败统一提示，不再请求会话或自动重试', async
   assert.equal(fetch.mock.callCount(), 1)
 })
 
-test('已有会话只检查一次，缺少 CSRF 时拒绝进入管理页', async t => {
+test('重新打开后台沿用服务器剩余期限，缺少 CSRF 或会话已到期时拒绝进入', async t => {
+  let result = { csrf: 'current', remainingMs: 1234 }
   t.mock.method(globalThis, 'fetch', async url => {
     assert.equal(url, '/api/admin/session')
-    return Response.json({})
+    return Response.json(result)
   })
-  await assert.rejects(adminSession(), { status: 401 })
+  assert.deepEqual(await adminSession(), result)
   assert.equal(fetch.mock.callCount(), 1)
+  for (result of [{ remainingMs: 1234 }, { csrf: 'current' }, { csrf: 'current', remainingMs: 0 }]) {
+    await assert.rejects(adminSession(), { status: 401 })
+  }
 })
 
 test('日志日期以本地日历计算，支持单边、同日、跨月和清空筛选', () => {
@@ -370,14 +374,8 @@ test('队列暂停、继续和取消使用当前版本，取消必须核对人�
   }
 })
 
-test('进度轮询携带现有会话、可中止且不延长空闲期限，手动管理操作照常续期', async t => {
+test('进度轮询携带现有会话且可中止', async t => {
   const path = '/events/4/mail/progress'
-  assert.equal(renewsSession(path), false)
-  assert.equal(renewsSession(path + '?cursor='), false)
-  assert.equal(renewsSession(path + '?cursor=abc123'), false)
-  for (const route of ['/events/4/mail', '/events/4/mail/resume', '/audit', '/audit?q=/mail/progress']) {
-    assert.ok(renewsSession(route))
-  }
   const controller = new AbortController()
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     assert.equal(url, '/api/admin' + path)
@@ -459,7 +457,6 @@ test('通知类型用于读取、发送、补发、查询和进度轮询，旧�
     }
     const path = mailProgressPath(7, 'a+b/', kind)
     assert.equal(path, '/events/7/mail/progress' + suffix + (suffix ? '&' : '?') + 'cursor=a%2Bb%2F')
-    assert.equal(renewsSession(path), false)
   }
   assert.throws(() => mailState({ kind: 'promotion', rows: [] }, 'award'))
   assert.throws(() => mailState({ rows: [] }, 'promotion'))
