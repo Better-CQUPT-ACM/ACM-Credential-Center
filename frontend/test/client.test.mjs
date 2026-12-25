@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { adminSession, auditPath, claimCredentials, deleteAudit, loginError, request, RequestError, validStudentId } from '../src/api.ts'
 import { canMail, canManageEntry, listRequest, mailCounts, mailPath, mailPollDelay, mailProgressPath, mailRequest, mailState, mailStatuses, mailSubmission,
   processedPercent, queueRequest, retainMailSelection, saveInterval, validInterval, validMailDetail } from '../src/mail.ts'
-import { batchOperations, contestChanges, contestDraft, contestPayload, copySelection, eligible, emptyFilters, filterOptions, filterRoster, importFields, parseCodes, participant, profile,
+import { batchOperations, contestChanges, contestDraft, contestPayload, copySelection, eligible, emptyFilters, filterOptions, filterRoster, importFields, importForm, parseCodes, participant, profile,
   profileChanges, profileColumns, requiredField, selectMatching, statuses, summary, templateCsv, unclaimedCsv, windowStatus } from '../src/roster.ts'
 
 const people = Object.keys(statuses).map((status, id) => ({ id, status, email: status + '@example.com', claimedAt: null, hasAccount: true, hasPassword: true }))
@@ -180,19 +180,24 @@ test('八列 CSV 模板保留 UTF-8 BOM，仅前三列必填', () => {
   assert.deepEqual(Object.keys(importFields).filter(key => requiredField(key)), ['name', 'studentId', 'email'])
 })
 
-test('管理员上传只提交原文件与预览开关，保留浏览器生成的 multipart 边界', async t => {
-  const form = new FormData()
-  form.set('preview', 'true')
-  form.set('file', new Blob([templateCsv]), 'example.csv')
+test('名单预览与确认提交相同的原文件和覆盖选择，保留浏览器生成的 multipart 边界', async t => {
+  const file = new File([templateCsv], 'example.csv')
   t.mock.method(globalThis, 'fetch', async (_, init) => {
     assert.equal(init.credentials, 'same-origin')
     assert.equal(init.headers.get('X-CSRF-Token'), 'example')
     assert.equal(init.headers.has('Content-Type'), false)
-    assert.equal(init.body, form)
-    assert.deepEqual([...init.body.keys()], ['preview', 'file'])
+    assert.equal(init.body.get('file'), file)
+    assert.deepEqual([...init.body.keys()], ['file', 'preview', 'overwrite'])
     return Response.json({ count: 2 })
   })
-  assert.deepEqual(await request('/admin/events/1/import', form, 'example'), { count: 2 })
+  for (const overwrite of [false, true]) {
+    for (const preview of [true, false]) {
+      const form = importForm(file, preview, overwrite)
+      assert.equal(form.get('preview'), String(preview))
+      assert.equal(form.get('overwrite'), String(overwrite))
+      assert.deepEqual(await request('/admin/events/1/import', form, 'example'), { count: 2 })
+    }
+  }
 })
 
 const full = {

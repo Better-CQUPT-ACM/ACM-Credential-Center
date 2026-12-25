@@ -83,6 +83,10 @@ type ProfileChanges struct {
 	ExamRoom  *string `json:"examRoom"`
 }
 type ImportResult struct {
-	Count int       `json:"count"`
-	Rows  []Profile `json:"rows,omitempty"`
+	Count        int       `json:"count"`
+	Added        int       `json:"added"`
+	Updated      int       `json:"updated"`
+	Unchanged    int       `json:"unchanged"`
+	EmailChanges int       `json:"emailChanges"`
+	Rows         []Profile `json:"rows,omitempty"`
 }

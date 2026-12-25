@@ -3,10 +3,19 @@ import { computed, reactive, ref, shallowRef } from 'vue'
 import { Download, Upload } from '@lucide/vue'
 import { type AdminApi, RequestError, TransferError, validStudentId } from './api'
 import { hasPasswordSpace, passwordSpaceNotice } from './passwordSpaces'
-import { download, importFields, importHeader, profile, profileChanges, profileColumns, requiredField, templateCsv,
+import { download, importFields, importForm, importHeader, profile, profileChanges, profileColumns, requiredField, templateCsv,
   type Contest, type Participant, type Profile } from './roster'
 import Modal from './Modal.vue'
 import RosterTable from './RosterTable.vue'
+
+interface ImportResult {
+  count: number
+  added: number
+  updated: number
+  unchanged: number
+  emailChanges: number
+  rows?: Profile[]
+}
 
 const props = defineProps<{ mode: 'file' | 'single'; person?: Participant; contest: Contest; api: AdminApi }>()
 const emit = defineEmits<{ close: []; complete: [message: string] }>()
@@ -16,16 +25,32 @@ const draft = reactive(profile(props.person ?? {}))
 const changes = computed(() => props.person ? profileChanges(draft, props.person) : undefined)
 const unchanged = computed(() => changes.value && !Object.keys(changes.value).length)
 const file = ref<File>()
-const preview = shallowRef<{ count: number; rows: Profile[] }>()
+const overwrite = ref(false)
+const preview = shallowRef<ImportResult>()
 const spaceNotice = ref('')
 const busy = ref(false)
 const error = ref('')
 const base = '/events/' + props.contest.id
+const submitLabel = computed(() => {
+  if (busy.value) return '处理中…'
+  if (props.mode === 'single') return props.person ? '保存修改' : '确认添加'
+  if (!preview.value) return '校验并预览'
+  return preview.value.updated ? '确认导入并覆盖' : '确认导入'
+})
+
+function resetPreview() {
+  preview.value = undefined
+  spaceNotice.value = error.value = ''
+}
+
+function importSummary(result: ImportResult) {
+  return `新增 ${result.added} 人，更新 ${result.updated} 人，未变 ${result.unchanged} 人`
+}
 
 function pick(files?: FileList | null) {
   if (busy.value) return
-  preview.value = file.value = undefined
-  spaceNotice.value = error.value = ''
+  resetPreview()
+  file.value = undefined
   if (!files?.length) return
   const first = files[0]
   if (files.length !== 1 || !/\.(csv|xlsx)$/i.test(first.name) || !first.size || first.size > 5 * 1024 * 1024) {
@@ -63,14 +88,12 @@ async function submit(event: Event) {
       return
     }
     if (!file.value) return
-    const data = new FormData()
-    data.set('file', file.value)
-    data.set('preview', String(!preview.value))
-    const { count, rows } = await props.api<{ count: number; rows?: Profile[] }>(base + '/import', data)
+    const data = importForm(file.value, !preview.value, overwrite.value)
+    const result = await props.api<ImportResult>(base + '/import', data)
     if (!preview.value) {
-      preview.value = { count, rows: rows?.map(profile) ?? [] }
-      spaceNotice.value = await passwordSpaceNotice(file.value)
-    } else emit('complete', '已导入 ' + count + ' 位选手。')
+      preview.value = { ...result, rows: result.rows?.map(profile) }
+      if (result.added) spaceNotice.value = await passwordSpaceNotice(file.value)
+    } else emit('complete', '导入完成，' + importSummary(result) + '。')
   } catch (e) {
     if (e instanceof RequestError) error.value = e.message
     else if (e instanceof TransferError) error.value = '连接中断，请刷新名单核对结果，再决定是否重试。'
@@ -109,29 +132,43 @@ async function submit(event: Event) {
           <input type="file" accept=".csv,.xlsx" aria-label="选择名单文件" :disabled="busy"
             @change="pick(($event.target as HTMLInputElement).files)" />
         </label>
+        <div class="field">
+          <label class="row">
+            <input v-model="overwrite" type="checkbox" :disabled="busy" @change="resetPreview" />
+            覆盖本场同学号选手的报名资料
+          </label>
+          <p v-if="overwrite" class="muted">只更新非空的姓名、邮箱、类别、学院和考场号。保留原账号、密码、兑换码和领取记录。</p>
+          <p v-else class="muted">只新增选手。如果本场已有相同学号，整批不会导入。</p>
+        </div>
         <div v-if="!preview">
           <div class="row spread">
             <b>导入表头</b>
             <button type="button" @click="downloadTemplate"><Download />下载 CSV 模板</button>
           </div>
           <code class="template-header">{{ importHeader }}</code>
-          <p class="muted">姓名、学号、邮箱必填，其他列可省略。</p>
+          <p class="muted">新增选手须填写姓名、学号和邮箱。<template v-if="overwrite">只更新考场时，可仅提供学号和考场号。</template></p>
         </div>
         <template v-else>
-          <p v-if="preview.rows.length" class="muted">预览前 {{ preview.rows.length }} 行</p>
+          <div class="row spread" role="status">
+            <b>{{ importSummary(preview) }}</b>
+            <span v-if="preview.rows?.length" class="muted">导入后的前 {{ preview.rows.length }} 行</span>
+          </div>
           <p v-if="spaceNotice" role="status" class="muted">{{ spaceNotice }}</p>
-          <RosterTable v-if="preview.rows.length" :rows="preview.rows" />
+          <RosterTable v-if="preview.rows?.length" :rows="preview.rows" />
         </template>
         <progress v-if="busy" aria-label="正在处理文件" />
       </template>
       <p v-if="person" class="muted">比赛账号、密码和领取状态保持不变。</p>
       <p v-if="changes?.studentId && person?.status === 'issued'">选手需使用新学号和原兑换码领取。</p>
-      <p v-if="changes?.email">排队中的邮件将使用新邮箱，保存不会自动补发。若原码已误发，请换码后再发送。</p>
+      <p v-if="changes?.email || preview?.emailChanges">
+        <b v-if="preview?.emailChanges">将修改 {{ preview.emailChanges }} 人的邮箱。</b>
+        排队中的邮件将使用新邮箱，保存不会自动补发。若原码已误发，请换码后再发送。
+      </p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <div class="row end dialog-actions">
         <button type="button" :disabled="busy" @click="$emit('close')">取消</button>
         <button class="primary" :disabled="busy || unchanged || (mode === 'file' && !file)">
-          {{ busy ? '处理中…' : person ? '保存修改' : mode === 'single' ? '确认添加' : preview ? '确认导入' : '校验并预览' }}
+          {{ submitLabel }}
         </button>
       </div>
     </form>

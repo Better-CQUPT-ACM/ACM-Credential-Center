@@ -245,6 +245,18 @@ func (t *Tx) OpenEvent(eid int64) error {
 }
 
 // Roster writes hold the event lock, so the validation and write are serialized.
+func (t *Tx) ImportProfiles(eid int64, studentIDs []string) (map[string]model.Participant, error) {
+	var people []participant
+	if err := eventParticipants(t.tx, eid).Where(clause.Eq{Column: "student_id", Value: studentIDs}).Find(&people).Error; err != nil {
+		return nil, err
+	}
+	existing := make(map[string]model.Participant, len(people))
+	for _, p := range people {
+		existing[p.StudentID] = model.Participant{ID: p.ID, Profile: p.profile()}
+	}
+	return existing, nil
+}
+
 func (t *Tx) StudentTaken(eid int64, studentID string) (bool, error) {
 	var count int64
 	err := t.tx.Model(&participant{}).Where(map[string]any{"event_id": eid, "student_id": studentID}).Count(&count).Error
@@ -291,15 +303,21 @@ func (t *Tx) EditParticipant(eid, pid int64, changes model.ProfileChanges) error
 			return model.Invalid("学号重复")
 		}
 	}
+	if err := t.UpdateProfile(eid, pid, email, changes); err != nil {
+		return err
+	}
+	return t.Audit("修改选手信息", fmt.Sprintf("赛事 #%d · 选手 #%d", eid, pid))
+}
+
+// The caller holds the event lock and has checked student ID uniqueness.
+func (t *Tx) UpdateProfile(eid, pid int64, email string, changes model.ProfileChanges) error {
 	if err := t.tx.Model(&participant{ID: pid}).Where(clause.Eq{Column: "event_id", Value: eid}).Updates(changes).Error; err != nil {
 		return err
 	}
 	if changes.Email != nil && !strings.EqualFold(email, *changes.Email) {
-		if err := t.changeRecipient(eid, pid); err != nil {
-			return err
-		}
+		return t.changeRecipient(eid, pid)
 	}
-	return t.Audit("修改选手信息", fmt.Sprintf("赛事 #%d · 选手 #%d", eid, pid))
+	return nil
 }
 
 func (t *Tx) accountTag(eid int64, username string) []byte {

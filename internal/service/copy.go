@@ -64,7 +64,7 @@ func (s *Service) CopyParticipants(session model.Session, source int64, req Copy
 		result.TargetEventID = dest
 		result.Skipped = len(req.IDs) - len(profiles)
 		for i, profile := range profiles {
-			p, _, err := parseParticipant(participantHeaders, participantRow(profile, model.LoginPair{}), i+1)
+			p, _, err := parseParticipant(participantHeaders, participantRow(profile, model.LoginPair{}), i+1, false)
 			if err != nil {
 				return err
 			}

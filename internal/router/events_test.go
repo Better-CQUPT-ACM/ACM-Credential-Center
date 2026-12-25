@@ -62,7 +62,7 @@ func (f *fixture) admin(path string, body io.Reader, media string) *httptest.Res
 	return perform(f.h, r)
 }
 
-func (f *fixture) upload(t *testing.T, name string, data []byte, preview string) *httptest.ResponseRecorder {
+func (f *fixture) upload(t *testing.T, name string, data []byte, preview string, overwrite ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	var body bytes.Buffer
 	m := multipart.NewWriter(&body)
@@ -72,6 +72,9 @@ func (f *fixture) upload(t *testing.T, name string, data []byte, preview string)
 	}
 	part.Write(data)
 	m.WriteField("preview", preview)
+	for _, value := range overwrite {
+		m.WriteField("overwrite", value)
+	}
 	m.Close()
 	return f.admin("events/1/import", &body, m.FormDataContentType())
 }

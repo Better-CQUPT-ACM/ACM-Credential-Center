@@ -86,6 +86,14 @@ export const importFields = {
 export const importHeader = Object.values(importFields).join(',')
 export const templateCsv = '\uFEFF' + importHeader + '\r\n'
 
+export function importForm(file: File, preview: boolean, overwrite: boolean) {
+  const data = new FormData()
+  data.set('file', file)
+  data.set('preview', String(preview))
+  data.set('overwrite', String(overwrite))
+  return data
+}
+
 export function requiredField(key: string, original?: Profile) {
   // 旧名单可能缺少姓名或学号，允许单独修正其他字段。
   if (key === 'name' || key === 'studentId') return original?.[key] !== ''

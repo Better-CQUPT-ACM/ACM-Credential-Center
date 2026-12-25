@@ -242,6 +242,10 @@ func (h *Controller) Batch(c *gin.Context) {
 	c.Header("Content-Disposition", `attachment; filename="codes.csv"`)
 	c.Data(200, "text/csv; charset=utf-8", data)
 }
+func validImportFlag(values []string) bool {
+	return len(values) == 1 && (values[0] == "true" || values[0] == "false")
+}
+
 func (h *Controller) Import(c *gin.Context) {
 	id := eventID(c)
 	if id == 0 {
@@ -253,9 +257,12 @@ func (h *Controller) Import(c *gin.Context) {
 		return
 	}
 	defer r.MultipartForm.RemoveAll()
-	preview := r.PostFormValue("preview")
-	if preview != "true" && preview != "false" {
+	if !validImportFlag(r.PostForm["preview"]) {
 		middleware.Fail(c, model.Invalid("请指定预览或确认导入"))
+		return
+	}
+	if values := r.PostForm["overwrite"]; values != nil && !validImportFlag(values) {
+		middleware.Fail(c, model.Invalid("请明确是否覆盖已有选手资料"))
 		return
 	}
 	if len(r.MultipartForm.File["file"]) != 1 {
@@ -268,7 +275,8 @@ func (h *Controller) Import(c *gin.Context) {
 		return
 	}
 	defer file.Close()
-	result, err := h.App.Import(middleware.Session(c), id, file, info.Filename, info.Size, preview == "true")
+	options := service.ImportOptions{Preview: r.PostFormValue("preview") == "true", Overwrite: r.PostFormValue("overwrite") == "true"}
+	result, err := h.App.Import(middleware.Session(c), id, file, info.Filename, info.Size, options)
 	reply(c, result, err)
 }
 func (h *Controller) DeleteEvent(c *gin.Context) {

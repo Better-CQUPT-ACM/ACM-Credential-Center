@@ -69,6 +69,91 @@ func TestRosterImports(t *testing.T) {
 	}
 }
 
+func TestImportOverwriteProfiles(t *testing.T) {
+	f := setupEvent(t)
+	const roster = "events/1/participants"
+	status(t, f.upload(t, "input.csv", []byte(sheetCSV), "false"), 200)
+	status(t, f.admin(roster+"/edit", strings.NewReader(`{"id":1,"college":"原学院","category":"个人","examRoom":"001"}`), ""), 204)
+	codes := f.codes(t, "issue", "1,2")
+	status(t, f.redeem("00033", codes[1][1]), 200)
+	before := f.get(t, roster)
+	const data = "学号,姓名,邮箱,学院,考场号,账号,密码\n" +
+		" 00032 ,新甲,changed@example.org,  ,B409/B410,ignored-user,ignored-secret\n" +
+		"00033, , ,新学院,B411/B412,ignored-user,ignored-secret\n" +
+		"00034,丙,c@example.org,,B415/B416,new-user,new-secret\n"
+	submit := func(preview string) model.ImportResult {
+		t.Helper()
+		w := f.upload(t, "update.csv", []byte(data), preview, "true")
+		status(t, w, 200)
+		var result model.ImportResult
+		if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Count != 3 ||
+			strings.Contains(w.Body.String(), "-secret") || strings.Contains(w.Body.String(), "-user") {
+			t.Fatal("invalid or unsafe import result")
+		}
+		return result
+	}
+	preview := submit("true")
+	if preview.Added != 1 || preview.Updated != 2 || preview.Unchanged != 0 || preview.EmailChanges != 1 ||
+		len(preview.Rows) != 3 || preview.Rows[0].College != "原学院" || preview.Rows[0].Category != "个人" ||
+		preview.Rows[1].Name != "乙" || preview.Rows[1].Email != "b@example.org" || f.get(t, roster) != before {
+		t.Fatal("preview did not merge non-empty fields without writing")
+	}
+	confirmed := submit("false")
+	if confirmed.Added != 1 || confirmed.Updated != 2 || confirmed.EmailChanges != 1 || confirmed.Rows != nil {
+		t.Fatal("incorrect import counts")
+	}
+	var people []model.Participant
+	if json.Unmarshal([]byte(f.get(t, roster)), &people) != nil || len(people) != 3 {
+		t.Fatal("incorrect roster size")
+	}
+	for i, person := range people {
+		if person.ID != int64(i+1) || person.Profile != preview.Rows[i] || person.CredentialVersion != 1 {
+			t.Fatal("profile or credential identity changed unexpectedly")
+		}
+	}
+	if people[1].Status != "claimed" || people[1].ClaimedAt == nil || people[1].College != "新学院" || people[1].ExamRoom != "B411/B412" {
+		t.Fatal("claimed participant lost claim or profile")
+	}
+	if repeat := submit("false"); repeat.Unchanged != 3 || repeat.Added+repeat.Updated+repeat.EmailChanges != 0 {
+		t.Fatal("repeated import was not a no-op")
+	}
+	checkRejectedClaim(t, f.redeem("00033", codes[1][1]))
+	if row := f.codes(t, "export", "1")[0]; row[0] != "changed@example.org" || row[1] != codes[0][1] {
+		t.Fatal("lost issued code or email change")
+	}
+	checkClaim(t, f.redeem("00032", codes[0][1]), "00123", " A1b ", "新甲", "春季赛", "B409/B410", "")
+	checkClaim(t, f.redeem("00034", f.codes(t, "issue", "3")[0][1]), "new-user", "new-secret", "丙", "春季赛", "B415/B416", "")
+}
+
+func TestImportOverwriteBoundaries(t *testing.T) {
+	f := setupEvent(t)
+	status(t, f.admin("events/1/participants", strings.NewReader(single), ""), 204)
+	status(t, f.admin("events", strings.NewReader(`{"name":"其他","startsAt":"2020-01-01T00:00:00Z","endsAt":"2080-01-01T00:00:00Z"}`), ""), 200)
+	status(t, f.admin("events/2/participants", strings.NewReader(single), ""), 204)
+	const rooms = "学号,考场号\n0007,B413/B414\n"
+	first, other := f.get(t, "events/1/participants"), f.get(t, "events/2/participants")
+	for _, preview := range []string{"true", "false"} {
+		for _, flags := range [][]string{nil, {"false"}, {""}, {"yes"}, {"true", "false"}} {
+			status(t, f.upload(t, "rooms.csv", []byte("姓名,学号,邮箱,考场号\n甲,0007,new@example.org,B409\n"), preview, flags...), 400)
+		}
+		for _, bad := range []string{rooms + " 0007 ,409\n", rooms + "7,410\n", "学号,邮箱\n0007,invalid\n", "姓名,考场号\n甲,409\n"} {
+			status(t, f.upload(t, "bad.csv", []byte(bad), preview, "true"), 400)
+		}
+	}
+	if f.get(t, "events/1/participants") != first {
+		t.Fatal("invalid batch partially updated the roster")
+	}
+	sheet := `<worksheet><sheetData><row r="1"><c r="A1" t="str"><v>学号</v></c><c r="B1" t="str"><v>考场号</v></c></row>
+	<row r="2"><c r="A2" t="str"><v>0007</v></c><c r="B2" t="str"><v>B413/B414</v></c></row></sheetData></worksheet>`
+	file := xlsx(t, map[string]string{"xl/worksheets/sheet1.xml": sheet})
+	status(t, f.upload(t, "rooms.xlsx", file, "false", "true"), 200)
+	if !strings.Contains(f.get(t, "events/1/participants"), "B413/B414") || f.get(t, "events/2/participants") != other {
+		t.Fatal("room-only overwrite did not stay in the selected event")
+	}
+	f.setWindow(t, 1, 2)
+	status(t, f.upload(t, "rooms.csv", []byte(rooms), "false", "true"), 400)
+}
+
 const single = `{"name":"甲","studentId":"0007","username":"id-a","password":"pass-a","email":"new@example.org"}`
 
 func TestEditParticipant(t *testing.T) {

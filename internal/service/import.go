@@ -24,7 +24,12 @@ type source interface {
 	io.ReaderAt
 }
 
-func (s *Service) Import(session model.Session, eid int64, file source, name string, size int64, preview bool) (model.ImportResult, error) {
+type ImportOptions struct {
+	Preview   bool
+	Overwrite bool
+}
+
+func (s *Service) Import(session model.Session, eid int64, file source, name string, size int64, options ImportOptions) (model.ImportResult, error) {
 	var rows [][]string
 	var result model.ImportResult
 	var err error
@@ -42,11 +47,11 @@ func (s *Service) Import(session model.Session, eid int64, file source, name str
 	if len(rows) < 2 {
 		return result, model.Invalid("需要表头以及至少一位选手")
 	}
-	headers, err := parseHeaders(rows[0])
+	headers, err := parseHeaders(rows[0], options.Overwrite)
 	if err != nil {
 		return result, err
 	}
-	return s.writeRows(session, eid, headers, rows[1:], preview)
+	return s.writeRows(session, eid, headers, rows[1:], options)
 }
 
 var participantHeaders = []string{"姓名", "学号", "邮箱", "账户", "密码", "类别", "学院", "考场号"}
@@ -56,7 +61,7 @@ func participantRow(profile model.Profile, pair model.LoginPair) []string {
 }
 
 func (s *Service) Add(session model.Session, eid int64, profile model.Profile, pair model.LoginPair) error {
-	_, err := s.writeRows(session, eid, participantHeaders, [][]string{participantRow(profile, pair)}, false)
+	_, err := s.writeRows(session, eid, participantHeaders, [][]string{participantRow(profile, pair)}, ImportOptions{})
 	if invalid, ok := err.(model.Invalid); ok {
 		return model.Invalid(strings.TrimPrefix(string(invalid), "第 2 行"))
 	}
@@ -87,40 +92,94 @@ func (s *Service) EditParticipant(session model.Session, eid, pid int64, changes
 	})
 }
 
-func (s *Service) writeRows(session model.Session, eid int64, headers []string, rows [][]string, preview bool) (model.ImportResult, error) {
+// Only non-empty profile fields may replace existing data. Keep the merged
+// profile for preview and use the same changes for the database write.
+func mergeProfile(current, incoming model.Profile) (model.Profile, model.ProfileChanges) {
+	apply := func(field *string, value string) *string {
+		if value == "" || value == *field {
+			return nil
+		}
+		*field = value
+		return field
+	}
+	changes := model.ProfileChanges{
+		Name:     apply(&current.Name, incoming.Name),
+		Email:    apply(&current.Email, incoming.Email),
+		Category: apply(&current.Category, incoming.Category),
+		College:  apply(&current.College, incoming.College),
+		ExamRoom: apply(&current.ExamRoom, incoming.ExamRoom),
+	}
+	return current, changes
+}
+
+func (s *Service) writeRows(session model.Session, eid int64, headers []string, rows [][]string, options ImportOptions) (model.ImportResult, error) {
 	var result model.ImportResult
+	type entry struct {
+		profile model.Profile
+		pair    model.LoginPair
+	}
+	entries := make(map[string]entry, len(rows))
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		profile, pair, err := parseParticipant(headers, row, i+2, options.Overwrite)
+		if err != nil {
+			return result, err
+		}
+		if _, duplicate := entries[profile.StudentID]; duplicate {
+			return result, model.Invalid(fmt.Sprintf("第 %d 行学号重复", i+2))
+		}
+		ids[i] = profile.StudentID
+		entries[profile.StudentID] = entry{profile, pair}
+	}
 	err := s.store.AdminWrite(session.Key, func(tx *repository.Tx) error {
 		if err := tx.OpenEvent(eid); err != nil {
 			return err
 		}
-		students := make(map[string]bool, len(rows))
-		for i, row := range rows {
-			line := i + 2
-			profile, pair, err := parseParticipant(headers, row, line)
-			if err != nil {
-				return err
-			}
-			hasStudent, err := tx.StudentTaken(eid, profile.StudentID)
-			if err != nil {
-				return err
-			}
-			if hasStudent || students[profile.StudentID] {
-				return model.Invalid(fmt.Sprintf("第 %d 行学号重复", line))
-			}
-			students[profile.StudentID] = true
-			if preview {
-				if len(result.Rows) < 5 {
-					result.Rows = append(result.Rows, profile)
-				}
-			} else if err = tx.AddParticipant(eid, profile, pair); err != nil {
-				return err
-			}
-			result.Count++
+		existing, err := tx.ImportProfiles(eid, ids)
+		if err != nil {
+			return err
 		}
-		if preview {
+		result.Count = len(ids)
+		result.Added = len(ids) - len(existing)
+		for i, id := range ids {
+			row := entries[id]
+			profile := row.profile
+			current, found := existing[id]
+			switch {
+			case !found:
+				if profile.Name == "" || profile.Email == "" {
+					return model.Invalid(fmt.Sprintf("第 %d 行学号在本场不存在，新增选手须填写姓名和邮箱", i+2))
+				}
+				if !options.Preview {
+					err = tx.AddParticipant(eid, profile, row.pair)
+				}
+			case !options.Overwrite:
+				return model.Invalid(fmt.Sprintf("第 %d 行学号重复，本场已有该选手", i+2))
+			default:
+				var changes model.ProfileChanges
+				profile, changes = mergeProfile(current.Profile, profile)
+				if changes.Email != nil {
+					result.EmailChanges++
+				}
+				if changes != (model.ProfileChanges{}) {
+					result.Updated++
+					if !options.Preview {
+						err = tx.UpdateProfile(eid, current.ID, current.Email, changes)
+					}
+				}
+			}
+			if err != nil {
+				return err
+			}
+			if options.Preview && len(result.Rows) < 5 {
+				result.Rows = append(result.Rows, profile)
+			}
+		}
+		result.Unchanged = len(existing) - result.Updated
+		if options.Preview {
 			return nil
 		}
-		return tx.Audit("导入名单", target(eid, result.Count))
+		return tx.Audit("导入名单", fmt.Sprintf("赛事 #%d · 新增 %d 人，更新 %d 人，未变 %d 人", eid, result.Added, result.Updated, result.Unchanged))
 	})
 	if err != nil {
 		return model.ImportResult{}, err
@@ -128,7 +187,7 @@ func (s *Service) writeRows(session model.Session, eid int64, headers []string, 
 	return result, nil
 }
 
-func parseHeaders(headers []string) ([]string, error) {
+func parseHeaders(headers []string, overwrite bool) ([]string, error) {
 	seen := map[string]bool{}
 	for i, v := range headers {
 		v = strings.TrimSpace(v)
@@ -145,7 +204,11 @@ func parseHeaders(headers []string) ([]string, error) {
 		headers[i] = v
 		seen[v] = true
 	}
-	for _, v := range []string{"姓名", "学号", "邮箱"} {
+	required := []string{"姓名", "学号", "邮箱"}
+	if overwrite {
+		required = []string{"学号"}
+	}
+	for _, v := range required {
 		if !seen[v] {
 			return nil, model.Invalid("缺少必填列：" + v)
 		}
@@ -161,7 +224,7 @@ func ValidStudentID(id string) bool {
 	}) < 0
 }
 
-func parseParticipant(headers, row []string, line int) (model.Profile, model.LoginPair, error) {
+func parseParticipant(headers, row []string, line int, partial bool) (model.Profile, model.LoginPair, error) {
 	var profile model.Profile
 	var pair model.LoginPair
 	if len(row) > len(headers) {
@@ -172,6 +235,9 @@ func parseParticipant(headers, row []string, line int) (model.Profile, model.Log
 		var value string
 		if col < len(row) {
 			value = row[col]
+		}
+		if partial && (name == "姓名" || name == "邮箱") && strings.TrimSpace(value) == "" {
+			continue
 		}
 		value, err := participantField(name, value)
 		if err != nil {
