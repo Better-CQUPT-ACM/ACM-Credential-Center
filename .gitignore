@@ -47,9 +47,15 @@ Thumbs.db
 *.exe
 *.test
 coverage.out
-/frontend/node_modules/
+
+# 前端依赖、缓存和构建产物
+node_modules/
+.vite/
+.vite-temp/
 /frontend/dist/
 *.tsbuildinfo
+
+# 临时文件和发布产物
 /.tmp/
 /acm
 /outputs/
